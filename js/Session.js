@@ -45,7 +45,7 @@ var OmaSession = (function () {
         scores: [],
         best: {},
         customs: [],
-        settings: { muted: true, shake: true, lastCourse: "builtin-hyprlinks" },
+        settings: { muted: true, shake: true, launcher: false, lastCourse: "builtin-hyprlinks" },
         sim: { ball: { x: 1, y: 1, vx: 0, vy: 0, spin: 0 }, phase: "aim", strokes: 0, hazardKind: "", trail: [] },
         wind: { angle: 0, mph: 0 },
         roundSeed: 1,
@@ -80,6 +80,7 @@ var OmaSession = (function () {
         deletedIds: [],
         sfx: [],
         surfaceRequest: "",
+        launcherRequest: "",
         revision: 0,
         loaded: false
       }
@@ -89,6 +90,7 @@ var OmaSession = (function () {
       if (!raw || raw.version !== 1) return
       if (typeof raw.muted === "boolean") w.settings.muted = raw.muted
       if (typeof raw.shake === "boolean") w.settings.shake = raw.shake
+      if (typeof raw.launcher === "boolean") w.settings.launcher = raw.launcher
       if (typeof raw.lastCourse === "string" && raw.lastCourse.length <= 64 && raw.lastCourse.indexOf("/") < 0)
         w.settings.lastCourse = raw.lastCourse
     }
@@ -877,6 +879,19 @@ var OmaSession = (function () {
       bump(w)
     }
 
+    function toggleLauncher(w) {
+      w.settings.launcher = w.settings.launcher !== true
+      w.launcherRequest = w.settings.launcher ? "on" : "off"
+      markSave(w)
+      bump(w)
+    }
+
+    function takeLauncherRequest(w) {
+      var name = w.launcherRequest || ""
+      w.launcherRequest = ""
+      return name
+    }
+
     function importText(w, text) {
       var parsed = C.parse(text)
       if (!parsed.ok) {
@@ -937,6 +952,7 @@ var OmaSession = (function () {
           version: 1,
           muted: !!w.settings.muted,
           shake: w.settings.shake !== false,
+          launcher: w.settings.launcher === true,
           lastCourse: w.settings.lastCourse || ""
         },
         best: { version: 1, best: w.best },
@@ -1015,6 +1031,7 @@ var OmaSession = (function () {
         playtest: w.returnToEditor,
         muted: w.settings.muted,
         shake: w.settings.shake,
+        launcher: w.settings.launcher === true,
         tool: w.editor.tool,
         canUndo: w.editor.undo.length > 0,
         canRedo: w.editor.redo.length > 0,
@@ -1079,6 +1096,8 @@ var OmaSession = (function () {
       setPar: setPar,
       toggleMute: toggleMute,
       toggleShake: toggleShake,
+      toggleLauncher: toggleLauncher,
+      takeLauncherRequest: takeLauncherRequest,
       importText: importText,
       forgetCustom: forgetCustom,
       remember: remember,

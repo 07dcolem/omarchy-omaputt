@@ -243,7 +243,8 @@ Item {
     if (op !== "read" && op !== "write" && op !== "read-course" && op !== "write-course"
         && op !== "delete-course" && op !== "list-courses" && op !== "list-inbox"
         && op !== "read-inbox" && op !== "write-export" && op !== "read-theme"
-        && op !== "paste" && op !== "copy") return
+        && op !== "paste" && op !== "copy"
+        && op !== "launcher-on" && op !== "launcher-off" && op !== "launcher-remove") return
     jobs().push(job)
     pump()
   }
@@ -349,6 +350,10 @@ Item {
       try {
         var settings = JSON.parse(text)
         if (api && world) api.applySettings(world, settings)
+        // Recreate our launcher file only when the saved setting is on.
+        // Off leaves any desktop file alone until the user turns it off.
+        if (world && world.settings && world.settings.launcher === true)
+          enqueue({ op: "launcher-on", kind: "launcher" })
       } catch (err) { settingsBlocked = true }
       return
     }
@@ -463,6 +468,22 @@ Item {
       }
     }
     if (kind === "delete-course" && code !== 0) bumpStatus("Left a course file in place.")
+    if (kind === "launcher") {
+      if (!world) return
+      if (code === 0) {
+        if (world.status.indexOf("Left ") === 0 || world.status.indexOf("Refused ") === 0)
+          bumpStatus("")
+        return
+      }
+      var raw = (errBuf || "").split("\n")[0]
+      var note = ""
+      for (var i = 0; i < raw.length && note.length < 140; i++) {
+        var code = raw.charCodeAt(i)
+        if (code >= 32 && code < 127) note += raw.charAt(i)
+      }
+      if (!note) note = "Left the launcher file in place."
+      bumpStatus(note)
+    }
   }
 
   function finishFlight(code) {
@@ -678,6 +699,10 @@ Item {
     function openWindow(): string { return root.openWindow() }
     function openFullscreen(): string { return root.openFullscreen() }
     function close(): string { return root.close() }
+    function removeLauncher(): string {
+      root.enqueue({ op: "launcher-remove", kind: "launcher" })
+      return "removing"
+    }
     Component.onCompleted: {
       // QML cannot declare function open-panel(). defineProperty keeps the
       // name enumerable so the shell's for-in scan sees it. Length stays 0.
@@ -727,6 +752,10 @@ Item {
       onClipboardRequested: root.importClipboard()
       onInboxRequested: function(name) { root.readInbox(name) }
       onInboxRefresh: root.refreshInbox()
+      onLauncherRequested: function(op) {
+        if (op === "on") root.enqueue({ op: "launcher-on", kind: "launcher" })
+        else if (op === "off") root.enqueue({ op: "launcher-off", kind: "launcher" })
+      }
     }
   }
 

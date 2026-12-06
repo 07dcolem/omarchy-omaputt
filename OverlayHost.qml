@@ -49,6 +49,11 @@ Item {
       onClipboardRequested: if (root.service) root.service.importClipboard()
       onInboxRequested: function(name) { if (root.service) root.service.readInbox(name) }
       onInboxRefresh: if (root.service) root.service.refreshInbox()
+      onLauncherRequested: function(op) {
+        if (!root.service) return
+        if (op === "on") root.service.enqueue({ op: "launcher-on", kind: "launcher" })
+        else if (op === "off") root.service.enqueue({ op: "launcher-off", kind: "launcher" })
+      }
     }
   }
 }

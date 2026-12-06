@@ -24,6 +24,7 @@ Item {
   signal clipboardRequested()
   signal inboxRequested(string name)
   signal inboxRefresh()
+  signal launcherRequested(string op)
 
   property var holeObj: null
   property string screenName: "picker"
@@ -60,6 +61,7 @@ Item {
   property real trauma: 0
   property bool muted: true
   property bool shakeOn: true
+  property bool launcherOn: false
   property bool customCourse: false
   property string phaseName: "aim"
   property var bits: []
@@ -133,6 +135,7 @@ Item {
       items = [
         { id: "shake", label: shakeOn ? "Shake on" : "Shake off" },
         { id: "mute", label: muted ? "Muted" : "Sound on" },
+        { id: "launcher", label: launcherOn ? "Add to app launcher: on" : "Add to app launcher: off" },
         { id: "resume", label: "Back" }
       ]
     } else if (overlayName === "import") {
@@ -185,6 +188,7 @@ Item {
     terrainOn = summary.terrain
     muted = summary.muted
     shakeOn = summary.shake
+    launcherOn = !!summary.launcher
     customCourse = summary.custom
     phaseName = summary.phase
     windAngle = summary.windAngle
@@ -228,6 +232,7 @@ Item {
     }
     if (fx) fx.requestPaint()
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
+    sig += launcherOn ? "/launcher" : "/no-launcher"
     if (screenName === "picker" && api.courseList)
       sig += "/" + api.courseList(world).length
     if (sig !== menuSig) {
@@ -240,9 +245,15 @@ Item {
     }
     var asked = api.takeSurfaceRequest(world)
     if (asked) surfaceRequested(asked)
+    if (api.takeLauncherRequest) {
+      var launch = api.takeLauncherRequest(world)
+      if (launch === "on" || launch === "off") launcherRequested(launch)
+    }
   }
 
   function helpFor(screen, overlay) {
+    if (overlay === "settings")
+      return "Settings\nEnter toggles the focused row. Esc goes back.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
@@ -272,6 +283,7 @@ Item {
     else if (id === "picker") api.quitRound(world)
     else if (id === "mute") api.toggleMute(world)
     else if (id === "shake") api.toggleShake(world)
+    else if (id === "launcher") api.toggleLauncher(world)
     else if (id === "card") api.setOverlay(world, "card")
     else if (id === "window") surfaceRequested("window")
     else if (id === "fullscreen") surfaceRequested("fullscreen")
@@ -1053,12 +1065,41 @@ Item {
       anchors.margins: 10
       spacing: 6
 
+      Item {
+        id: titleMarkBox
+        width: parent.width
+        height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + 6 : 0
+        visible: height > 0
+        LogoGlyph {
+          id: titleLogo
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.top: parent.top
+          size: root.hostName === "panel" ? 48 : Math.min(root.hostName === "fullscreen" ? 220 : 168, Math.max(104, root.height * 0.24))
+          titleMark: true
+          colors: root.colors
+          ink: root.tone("text")
+          focus: false
+          activeFocusOnTab: false
+        }
+      }
+
       Text {
         width: parent.width
         text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? root.holeWord : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
         color: root.tone("text")
         font.family: root.fontFamily
         font.pixelSize: 16
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        width: parent.width
+        visible: root.overlayName === "settings" && root.statusLine !== ""
+        text: root.statusLine
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: 13
+        wrapMode: Text.WordWrap
         textFormat: Text.PlainText
       }
 

@@ -203,6 +203,8 @@ var OmaPalette = (function () {
     P.textDim = ensure(mix(bg, fg, 0.62), [bg], 4.5).c
     P.panel = mix(bg, fg, 0.06)
     P.panelEdge = mix(bg, fg, 0.18)
+    // Accent hue, held so the title mark stays visible on the page and the panel.
+    P.accent = ensure(chromatic(r.accent) ? r.accent : fg, [bg, P.panel], 3.0).c
     P.button = ensure(chromatic(r.accent) ? r.accent : fg, [bg], 3.0).c
     P.buttonText = ratio(bg, P.button) >= ratio(fg, P.button) ? bg : fg
     P.shadow = mix(bg, "#000000", dark ? 0.55 : 0.2)

@@ -332,5 +332,229 @@ class StateTests(unittest.TestCase):
         self.assertNotIn("omaputt-wl-paste-sleeper-child", listed.stdout)
 
 
+def temps_under(path):
+    if not path.exists():
+        return []
+    return [str(p) for p in path.rglob("*") if p.name.startswith(".tmp.")]
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+        self.omarchy = self.home / ".local" / "state" / "omarchy"
+        self.omarchy.mkdir(parents=True, mode=0o755)
+        self.leaf = self.omarchy / "omaputt"
+        self.apps = self.home / ".local" / "share" / "applications"
+        self.desktop = self.apps / "omaputt.desktop"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def on(self):
+        return invoke(["state.py", "launcher-on"], self.home)
+
+    def off(self):
+        return invoke(["state.py", "launcher-off"], self.home)
+
+    def test_on_writes_one_desktop_and_icons(self):
+        share = self.home / ".local" / "share"
+        share.mkdir(mode=0o700)
+        share_mode = mode_of(share)
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, b"")
+        self.assertEqual(mode_of(share), share_mode)
+        self.assertEqual(mode_of(self.apps), 0o755)
+        text = self.desktop.read_text()
+        self.assertIn("Exec=/usr/bin/omarchy-shell io.github.07dcolem.omaputt openWindow\n", text)
+        self.assertIn("Icon=omaputt\n", text)
+        self.assertIn("X-OmaPutt-Managed=true\n", text)
+        self.assertNotIn("sh -c", text)
+        self.assertNotIn("%", text)
+        self.assertEqual(mode_of(self.desktop), 0o644)
+        png = self.home / ".local/share/icons/hicolor/256x256/apps/omaputt.png"
+        svg = self.home / ".local/share/icons/hicolor/scalable/apps/omaputt.svg"
+        self.assertTrue(png.is_file())
+        self.assertTrue(svg.is_file())
+        record = json.loads((self.leaf / "launcher.json").read_text())
+        self.assertEqual(len(record["icons"]), 2)
+        for row in record["icons"]:
+            body = Path(row["path"]).read_bytes()
+            self.assertEqual(hashlib.sha256(body).hexdigest(), row["sha256"])
+        self.assertEqual(mode_of(self.leaf / "launcher.json"), 0o600)
+        self.assertEqual(temps_under(self.home / ".local" / "share"), [])
+
+    def test_on_on_is_idempotent(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        st = os.stat(self.desktop)
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        st2 = os.stat(self.desktop)
+        self.assertEqual(st.st_ino, st2.st_ino)
+        self.assertEqual(st.st_size, st2.st_size)
+        names = sorted(p.name for p in self.apps.iterdir())
+        self.assertEqual(names, ["omaputt.desktop"])
+        self.assertEqual(temps_under(self.home / ".local" / "share"), [])
+
+    def test_recreate_when_missing(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        self.desktop.unlink()
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(b"X-OmaPutt-Managed=true", self.desktop.read_bytes())
+
+    def test_off_off_is_noop(self):
+        rc, out, err = self.off()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.apps.exists())
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.off()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.desktop.exists())
+        rc, out, err = self.off()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.desktop.exists())
+
+    def test_refuses_foreign_desktop(self):
+        self.apps.mkdir(parents=True)
+        body = b"[Desktop Entry]\nType=Application\nName=Other\nExec=/usr/bin/true\n"
+        self.desktop.write_bytes(body)
+        rc, out, err = self.on()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Left the existing launcher file", err)
+        self.assertEqual(self.desktop.read_bytes(), body)
+        self.assertFalse((self.home / ".local/share/icons").exists())
+        rc, out, err = self.off()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.desktop.read_bytes(), body)
+
+    def test_refuses_desktop_symlink(self):
+        self.apps.mkdir(parents=True)
+        outside = self.home / "outside.desktop"
+        outside.write_bytes(b"KEEP-DESKTOP")
+        self.desktop.symlink_to(outside)
+        rc, out, err = self.on()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Refused a symlink", err)
+        self.assertEqual(outside.read_bytes(), b"KEEP-DESKTOP")
+        self.assertTrue(self.desktop.is_symlink())
+        self.assertFalse((self.home / ".local/share/icons").exists())
+
+    def test_refuses_applications_symlink(self):
+        share = self.home / ".local" / "share"
+        share.mkdir(parents=True)
+        outside = self.home / "outside-apps"
+        outside.mkdir()
+        self.apps.symlink_to(outside)
+        rc, out, err = self.on()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Refused a symlink", err)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(self.apps.is_symlink())
+        rc, out, err = self.off()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(self.apps.is_symlink())
+
+    def test_icon_falls_back_when_name_is_taken(self):
+        icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
+        icon_dir.mkdir(parents=True)
+        foreign = icon_dir / "omaputt.png"
+        blob = b"FOREIGN-ICON"
+        foreign.write_bytes(blob)
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(foreign.read_bytes(), blob)
+        self.assertFalse((icon_dir / "omaputt.svg").exists())
+        plugin_png = icon_dir / "omaputt-plugin.png"
+        self.assertTrue(plugin_png.is_file())
+        self.assertNotEqual(plugin_png.read_bytes(), blob)
+        text = self.desktop.read_text()
+        self.assertIn("Icon=omaputt-plugin\n", text)
+        self.assertNotIn("Icon=omaputt\n", text)
+
+    def test_icons_symlink_is_not_followed(self):
+        share = self.home / ".local" / "share"
+        share.mkdir(parents=True)
+        outside = self.home / "outside-icons"
+        outside.mkdir()
+        (share / "icons").symlink_to(outside)
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((share / "icons").is_symlink())
+        self.assertIn("Icon=applications-games\n", self.desktop.read_text())
+
+    def test_off_removes_only_marked_file_and_recorded_icon(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        other = self.apps / "other.desktop"
+        other.write_bytes(b"OTHER")
+        icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
+        neighbor = icon_dir / "other.png"
+        neighbor.write_bytes(b"NEIGHBOR")
+        png = icon_dir / "omaputt.png"
+        svg = self.home / ".local/share/icons/hicolor/scalable/apps/omaputt.svg"
+        png.write_bytes(b"TAMPERED")
+        rc, out, err = self.off()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Left an icon in place", err)
+        self.assertFalse(self.desktop.exists())
+        self.assertEqual(other.read_bytes(), b"OTHER")
+        self.assertEqual(png.read_bytes(), b"TAMPERED")
+        self.assertFalse(svg.exists())
+        self.assertEqual(neighbor.read_bytes(), b"NEIGHBOR")
+
+    def test_off_removes_matching_icon(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        png = self.home / ".local/share/icons/hicolor/256x256/apps/omaputt.png"
+        svg = self.home / ".local/share/icons/hicolor/scalable/apps/omaputt.svg"
+        rc, out, err = invoke(["state.py", "launcher-remove"], self.home)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.desktop.exists())
+        self.assertFalse(png.exists())
+        self.assertFalse(svg.exists())
+
+    def test_icon_replace_holds_the_old_bytes(self):
+        icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
+        icon_dir.mkdir(parents=True)
+        icon = icon_dir / "omaputt.png"
+        old = b"OLD-ICON-BYTES"
+        icon.write_bytes(old)
+        old_sha = hashlib.sha256(old).hexdigest()
+        new = b"NEW-ICON-BYTES"
+        fd = os.open(icon_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            status, hold = STATE.place_one(fd, "omaputt.png", new, "0" * 64)
+            self.assertEqual(status, "taken")
+            self.assertIsNone(hold)
+            self.assertEqual(icon.read_bytes(), old)
+            status, hold = STATE.place_one(fd, "omaputt.png", new, old_sha)
+            self.assertEqual(status, "replaced")
+            self.assertEqual(icon.read_bytes(), new)
+            hold_path = icon_dir / hold[0]
+            self.assertTrue(hold_path.is_file())
+            self.assertEqual(hold_path.read_bytes(), old)
+            self.assertTrue(STATE.restore_hold_file(fd, "omaputt.png", hold[0], hold[1], hold[2]))
+        finally:
+            os.close(fd)
+        self.assertEqual(icon.read_bytes(), old)
+        self.assertFalse((icon_dir / ".hold-omaputt.png").exists())
+
+    def test_desktop_file_validate(self):
+        tool = "/usr/bin/desktop-file-validate"
+        if not os.path.isfile(tool) or os.path.islink(tool):
+            self.skipTest("desktop-file-validate is not installed")
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        proc = subprocess.run([tool, str(self.desktop)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

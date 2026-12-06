@@ -26,7 +26,21 @@ The bar icon is a flag and a cup. Left click opens the panel. Right click offers
 omarchy plugin remove io.github.07dcolem.omaputt
 ```
 
-Removal leaves `~/.local/state/omarchy/omaputt/` on disk (scores, settings, custom courses, exports, and anything you dropped in `inbox/`). Delete that directory yourself if you want it gone.
+Turn off **Add to app launcher** in Settings first. The plugin is removed without running any code, so a launcher file that is still switched on is not deleted by `omarchy plugin remove`. If you cannot open Settings, run this before the remove:
+
+```
+python3 -I -S ~/.config/omarchy/plugins/io.github.07dcolem.omaputt/helpers/state.py launcher-remove
+```
+
+While the Omarchy shell is running, this does the same removal:
+
+```
+omarchy-shell io.github.07dcolem.omaputt removeLauncher
+```
+
+That deletes `~/.local/share/applications/omaputt.desktop` only when it is a regular file with an `X-OmaPutt-Managed=true` line, and deletes an icon only when its path and checksum match the record in the state directory. Anything else is left in place, including a desktop file or icon you created yourself.
+
+Removal also leaves `~/.local/state/omarchy/omaputt/` on disk (scores, settings, custom courses, exports, and anything you dropped in `inbox/`). Delete that directory yourself if you want it gone. If Add to app launcher is still on, the next time the shell starts OmaPutt it writes the launcher file again.
 
 ## Compatibility
 
@@ -78,6 +92,12 @@ omarchy-shell io.github.07dcolem.omaputt close
 Tab and Shift+Tab move focus. Arrow keys move within a list. Enter or Space activates the focused control. The focus ring uses the theme palette and stays at least 3:1 against its background.
 
 The course picker, pause menu, scorecard, settings, import list, and editor toolbar all work this way.
+
+### Settings
+
+Settings is in the course list. Shake and mute apply to the round. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, and removes the icon only if the saved checksum still matches.
+
+The launcher works only while the Omarchy shell is running. `omarchy-shell` forwards the open request to the shell. It does not start the shell. If `omaputt.png` is already someone else's file, the icon is installed as `omaputt-plugin` instead. If that name is taken too, the launcher entry uses a generic icon and the other files are left alone.
 
 ### Keyboard, editor
 
@@ -144,14 +164,18 @@ Export copies that JSON to the clipboard, or writes it under `~/.local/state/oma
 
 | Path | What it is |
 | --- | --- |
-| `~/.local/state/omarchy/omaputt/settings.json` | Mute, screen shake, last course. Schema version 1. Starts muted. |
+| `~/.local/state/omarchy/omaputt/settings.json` | Mute, screen shake, Add to app launcher, last course. Schema version 1. Starts muted, launcher off. |
 | `~/.local/state/omarchy/omaputt/scores.json` | Best total per course and best per hole. |
 | `~/.local/state/omarchy/omaputt/courses/` | Custom courses, one file per generated id. |
 | `~/.local/state/omarchy/omaputt/index.json` | Checksums for courses this plugin wrote. A file without a matching checksum is left in place. |
 | `~/.local/state/omarchy/omaputt/export/` | Courses you exported. |
 | `~/.local/state/omarchy/omaputt/inbox/` | Your drop folder. Read only. |
+| `~/.local/state/omarchy/omaputt/launcher.json` | Paths and SHA-256 checksums of icon files this plugin installed. Removal deletes an icon only when both still match. |
+| `~/.local/share/applications/omaputt.desktop` | App launcher entry. Written only while Add to app launcher is on, and only if that file is missing or already marked `X-OmaPutt-Managed=true`. |
+| `~/.local/share/icons/hicolor/256x256/apps/omaputt.png` | Plugin logo, or `omaputt-plugin.png` when `omaputt.png` is already in use. |
+| `~/.local/share/icons/hicolor/scalable/apps/omaputt.svg` | Same icon as an SVG, under the same name. |
 
-The directory is created mode 0700. A corrupt or oversized save is ignored and left on disk. Nothing is deleted unless you delete a custom course in the game, and then only when the checksum still matches.
+The state directory is created mode 0700. A corrupt or oversized save is ignored and left on disk. Nothing is deleted unless you delete a custom course in the game, and then only when the checksum still matches, or you turn off Add to app launcher, which removes only the marked launcher file and recorded icons.
 
 There is no hotkey written into Hyprland. Bind a key yourself if you want one, for example to `omarchy-shell io.github.07dcolem.omaputt open-panel`.
 

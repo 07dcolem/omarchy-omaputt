@@ -8,18 +8,39 @@ Item {
 
   property color ink: "white"
   property bool accent: false
+  property bool titleMark: false
   property var colors: null
+  // Height of the ink. Width follows the flag-and-cup box (125 by 154).
+  property real size: 15
 
-  implicitWidth: 15
-  implicitHeight: 15
+  focus: false
+  activeFocusOnTab: false
+
+  implicitWidth: size * 125 / 154
+  implicitHeight: size
   clip: true
 
   function px(v) { return (v - 66) / 125 * width }
   function py(v) { return (v - 52) / 154 * height }
 
   function part(name) {
-    if (!accent || !colors) return ink
-    var value = colors[name]
+    var pal = colors
+    if (titleMark) {
+      var chosen = ink
+      if (pal) {
+        if (name === "ball") {
+          if (typeof pal.ball === "string" && pal.ball.length > 0) chosen = pal.ball
+          else if (typeof pal.text === "string" && pal.text.length > 0) chosen = pal.text
+        } else if (typeof pal.accent === "string" && pal.accent.length > 0) {
+          chosen = pal.accent
+        } else if (typeof pal.button === "string" && pal.button.length > 0) {
+          chosen = pal.button
+        }
+      }
+      return chosen
+    }
+    if (!accent || !pal) return ink
+    var value = pal[name]
     if (typeof value === "string" && value.length > 0) return value
     return ink
   }
