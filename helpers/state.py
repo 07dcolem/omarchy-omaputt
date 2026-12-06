@@ -50,7 +50,10 @@ def home_dir():
 
 
 def _component(name):
-    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name)) and name not in (".", "..")
+    # One leading dot is allowed so ".local" can be walked. "." and ".." cannot.
+    if not name or name in (".", ".."):
+        return False
+    return re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) is not None
 
 
 def open_dir_chain(root, parts, private_from=None):
@@ -641,7 +644,9 @@ def supervise(argv, cap, seconds, grace="1"):
     global _CHILD
     if _STOP:
         return 130, b""
-    cmd = ["/usr/bin/timeout", "-k", str(grace), str(seconds), "--"] + list(argv)
+    # GNU timeout 9.12 treats a "--" after the duration as the command name.
+    # Every argv[0] here is an absolute path, so no end-of-options marker is required.
+    cmd = ["/usr/bin/timeout", "-k", str(grace), str(seconds)] + list(argv)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -687,10 +692,16 @@ def supervise(argv, cap, seconds, grace="1"):
     return rc, out
 
 
+def _timed_out(rc):
+    # GNU timeout exits 124. On this coreutils, -k can SIGKILL timeout itself
+    # when the child ignores SIGTERM (shell status 137, Python wait status -9).
+    return rc in (124, 137) or rc < 0
+
+
 def op_paste(wl_paste="/usr/bin/wl-paste"):
     rc, listing = supervise([wl_paste, "-l"], 8192, 2, "1")
     if rc != 0 or len(listing) > 8192:
-        sys.stderr.write("TIMEOUT\n" if rc == 124 else "REFUSED\n")
+        sys.stderr.write("TIMEOUT\n" if _timed_out(rc) else "REFUSED\n")
         return 3
     if b"x-kde-passwordManagerHint" in listing:
         sys.stderr.write("REFUSED\n")
@@ -701,7 +712,7 @@ def op_paste(wl_paste="/usr/bin/wl-paste"):
             sys.stderr.write("EMPTY\n")
             return 3
     rc, data = supervise([wl_paste, "-t", "text/plain"], MAX_CLIP, 3, "1")
-    if rc == 124 or rc == 137:
+    if _timed_out(rc):
         sys.stderr.write("TIMEOUT\n")
         return 3
     if len(data) > MAX_CLIP:
@@ -725,7 +736,7 @@ def op_copy():
     if _STOP:
         return 130
     proc = subprocess.Popen(
-        ["/usr/bin/timeout", "-k", "1", "3", "--", "/usr/bin/wl-copy", "--sensitive"],
+        ["/usr/bin/timeout", "-k", "1", "3", "/usr/bin/wl-copy", "--sensitive"],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,

@@ -1,0 +1,663 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons as Commons
+import "js/Engine.js" as Engine
+import "js/Course.js" as Course
+import "js/Rules.js" as Rules
+import "js/Courses.js" as Courses
+import "js/Session.js" as Session
+
+// One keep-loaded world shared by the bar, the window, and full screen.
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  property var world: null
+  property var api: null
+  property string surface: ""
+  property var panelOwner: null
+  property var overlayOwner: null
+  property var inboxNames: []
+  readonly property var colors: theme.colors
+  readonly property string fontFamily: Commons.Style.fontFamily
+  readonly property color windowColor: colors && colors.void ? colors.void : Commons.Color.background
+
+  property var inboxRows: []
+  property bool bootDone: false
+  property bool settingsBlocked: false
+  property bool scoresBlocked: false
+  property bool coursesBlocked: false
+  property int bootLeft: 0
+  property var bootCourses: []
+  property var courseDigest: ({})
+  property int saveJobs: 0
+  property double saveNotBefore: 0
+
+  property bool busy: false
+  property string jobKind: ""
+  property string jobArg: ""
+  property string jobBody: ""
+  property string jobCourseId: ""
+  property bool jobWrite: false
+  property string outBuf: ""
+  property int outUnits: 0
+  property bool outOverflow: false
+  property string errBuf: ""
+  property int errUnits: 0
+  property bool flightAbort: false
+  property bool cancelEarly: false
+  property int flight: 0
+  property int closedFlight: -1
+  property int failFlight: -1
+  property var themeDone: null
+  property bool themePending: false
+
+  function jobs() {
+    if (!root._jobs) root._jobs = []
+    return root._jobs
+  }
+
+  function helperPath() {
+    var url = Qt.resolvedUrl("helpers/state.py").toString()
+    if (url.indexOf("file://") === 0) url = url.substring(7)
+    try { url = decodeURIComponent(url) } catch (err) {}
+    return url
+  }
+
+  function claimPanel(barItem) {
+    if (!barItem) return false
+    if (panelOwner && panelOwner !== barItem) return false
+    panelOwner = barItem
+    if (!barItem._omaputtClaimed) {
+      barItem._omaputtClaimed = true
+      barItem.destroyed.connect(function() {
+        if (root.panelOwner === barItem) root.panelOwner = null
+      })
+    }
+    return true
+  }
+
+  function claimOverlay(item) {
+    if (!item) return false
+    if (overlayOwner && overlayOwner !== item) return false
+    overlayOwner = item
+    if (!item._omaputtOverlay) {
+      item._omaputtOverlay = true
+      item.destroyed.connect(function() {
+        if (root.overlayOwner === item) root.overlayOwner = null
+      })
+    }
+    return true
+  }
+
+  function publishInbox() {
+    var rows = inboxRows || []
+    var out = []
+    for (var i = 0; i < rows.length && i < 50; i++) {
+      var name = rows[i] && rows[i].name
+      if (inboxOk(name))
+        out.push(name)
+    }
+    inboxNames = out
+  }
+
+  function drainSfx() {
+    if (!world || !world.sfx || !world.sfx.length) return
+    var names = world.sfx.splice(0, 8)
+    if (world.settings && world.settings.muted) return
+    for (var i = 0; i < names.length; i++) sfx.play(names[i])
+  }
+
+  function applyEditorFlag() {
+    if (!world) return
+    var on = surface === "window" || surface === "fullscreen"
+    if (world.allowEditor !== on) {
+      world.allowEditor = on
+      world.revision = (world.revision || 0) + 1
+    }
+  }
+
+  function syncWindow() {
+    var show = surface === "window"
+    if (window.visible !== show) window.visible = show
+    if (show) Qt.callLater(function() { windowGame.forceActiveFocus() })
+  }
+
+  function showSurface(name) {
+    if (name !== "panel" && name !== "window" && name !== "fullscreen") return ""
+    surface = name
+    applyEditorFlag()
+    syncWindow()
+    return name
+  }
+
+  function openPanel() { return showSurface("panel") }
+  function openWindow() { return showSurface("window") }
+  function openFullscreen() { return showSurface("fullscreen") }
+
+  function close() {
+    surface = ""
+    applyEditorFlag()
+    syncWindow()
+    return "closed"
+  }
+
+  function noteDigest(id, json) {
+    var next = {}
+    var cur = courseDigest || {}
+    for (var key in cur) next[key] = cur[key]
+    next[id] = json
+    courseDigest = next
+  }
+
+  function dropDigest(id) {
+    var next = {}
+    var cur = courseDigest || {}
+    for (var key in cur) if (key !== id) next[key] = cur[key]
+    courseDigest = next
+  }
+
+  function canonical(course) {
+    try { return Course.OmaCourse.courseToJson(course) } catch (err) { return "" }
+  }
+
+  function idOk(id) { return /^[a-z0-9]{12}$/.test(String(id || "")) }
+
+  function smallOk(name) { return name === "settings" || name === "scores" || name === "index" }
+
+  function inboxOk(name) { return /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\.json$/.test(String(name || "")) }
+
+  function enqueue(job) {
+    var op = job && job.op
+    if (op !== "read" && op !== "write" && op !== "read-course" && op !== "write-course"
+        && op !== "delete-course" && op !== "list-courses" && op !== "list-inbox"
+        && op !== "read-inbox" && op !== "write-export" && op !== "read-theme"
+        && op !== "paste" && op !== "copy") return
+    jobs().push(job)
+    pump()
+  }
+
+  function pump() {
+    if (busy || jobs().length === 0) return
+    var job = jobs().shift()
+    busy = true
+    jobKind = job.kind || job.op
+    jobArg = job.arg ? String(job.arg) : ""
+    jobBody = typeof job.body === "string" ? job.body : ""
+    jobCourseId = job.courseId ? String(job.courseId) : ""
+    jobWrite = typeof job.body === "string"
+    outBuf = ""
+    outUnits = 0
+    outOverflow = false
+    errBuf = ""
+    errUnits = 0
+    flightAbort = false
+    cancelEarly = false
+    flight = flight + 1
+    var cmd = ["/usr/bin/python3", "-I", "-S", helperPath(), job.op]
+    if (job.arg) cmd.push(String(job.arg))
+    proc.stdinEnabled = jobWrite
+    proc.command = cmd
+    proc.running = true
+    deadline.interval = job.op === "paste" ? 12000 : 8000
+    deadline.restart()
+  }
+
+  function pidOf() {
+    var pid = Number(proc.processId)
+    return pid > 1 ? pid : 0
+  }
+
+  function stopFlight() {
+    flightAbort = true
+    var pid = pidOf()
+    if (!pid) {
+      cancelEarly = true
+      return
+    }
+    proc.signal(15)
+    grace.restart()
+  }
+
+  function pushOut(chunk) {
+    if (!chunk || outOverflow || flightAbort) return
+    var bytes = chunk.length
+    outUnits += bytes
+    if (outUnits > 262144) {
+      outOverflow = true
+      outBuf = ""
+      flightAbort = true
+      if (proc.running) proc.signal(15)
+      grace.restart()
+      return
+    }
+    outBuf += chunk
+  }
+
+  function pushErr(chunk) {
+    if (!chunk) return
+    errUnits += chunk.length
+    if (errUnits > 4096) {
+      if (proc.running) proc.signal(15)
+      grace.restart()
+      return
+    }
+    if (errBuf.length < 180) errBuf += chunk
+  }
+
+  function fixedReadFault() {
+    var token = errBuf || ""
+    if (token.indexOf("OVERSIZE") >= 0) return "Course is too large."
+    if (token.indexOf("EMPTY") >= 0) return "Empty course."
+    return "Could not read that course."
+  }
+
+  function bumpStatus(text) {
+    if (!world) return
+    world.status = text
+    world.revision = (world.revision || 0) + 1
+  }
+
+  function finishBootCourses() {
+    if (!api || !world) return
+    if (!coursesBlocked) api.applyCustoms(world, bootCourses || [])
+    var list = world.customs || []
+    for (var i = 0; i < list.length; i++) {
+      var json = canonical(list[i])
+      if (json && list[i].id) noteDigest(list[i].id, json)
+    }
+    bootDone = true
+    world.loaded = true
+    world.revision = (world.revision || 0) + 1
+  }
+
+  function applyJob(kind, code, text) {
+    if (kind === "boot-settings") {
+      if (code !== 0) { settingsBlocked = true; return }
+      if (!text) return
+      try {
+        var settings = JSON.parse(text)
+        if (api && world) api.applySettings(world, settings)
+      } catch (err) { settingsBlocked = true }
+      return
+    }
+    if (kind === "boot-scores") {
+      if (code !== 0) { scoresBlocked = true; return }
+      if (!text) return
+      try {
+        var scores = JSON.parse(text)
+        if (api && world) api.applyBest(world, scores)
+      } catch (err2) { scoresBlocked = true }
+      return
+    }
+    if (kind === "boot-list") {
+      bootCourses = []
+      if (code !== 0 || outOverflow) {
+        coursesBlocked = true
+        finishBootCourses()
+        return
+      }
+      var rows = []
+      try { rows = JSON.parse(text || "[]") } catch (err3) { rows = null }
+      if (!rows || !rows.length) {
+        finishBootCourses()
+        return
+      }
+      var pending = 0
+      for (var i = 0; i < rows.length && i < 100; i++) {
+        var name = rows[i] && rows[i].name
+        if (typeof name !== "string" || name.length < 6) continue
+        var id = name.slice(0, -5)
+        if (!idOk(id)) continue
+        pending++
+        enqueue({ op: "read-course", arg: id, kind: "boot-course", courseId: id })
+      }
+      bootLeft = pending
+      if (!pending) finishBootCourses()
+      return
+    }
+    if (kind === "boot-course") {
+      if (code === 0 && text && !outOverflow) {
+        var parsed = Course.OmaCourse.parse(text)
+        if (parsed && parsed.ok && parsed.course) {
+          parsed.course.id = jobCourseId
+          bootCourses.push(parsed.course)
+        }
+      }
+      bootLeft = Math.max(0, bootLeft - 1)
+      if (bootLeft === 0) finishBootCourses()
+      return
+    }
+    if (kind === "theme") {
+      themePending = false
+      var extra = null
+      if (code === 0 && text && !flightAbort) {
+        try {
+          var doc = JSON.parse(text)
+          if (doc && typeof doc === "object") extra = doc
+        } catch (err4) { extra = null }
+      }
+      var done = themeDone
+      themeDone = null
+      if (done) done(extra)
+      return
+    }
+    if (kind === "paste") {
+      if (!api || !world) return
+      if (code !== 0 || flightAbort || outOverflow || !text) {
+        world.importError = fixedReadFault()
+        world.revision = (world.revision || 0) + 1
+        return
+      }
+      api.importText(world, text)
+      return
+    }
+    if (kind === "inbox") {
+      var list = []
+      if (code === 0 && text) {
+        try { list = JSON.parse(text) } catch (err5) { list = [] }
+      }
+      inboxRows = list && list.length ? list : []
+      publishInbox()
+      return
+    }
+    if (kind === "inbox-read") {
+      if (!api || !world) return
+      if (code !== 0 || !text || flightAbort || outOverflow) {
+        world.importError = fixedReadFault()
+        world.revision = (world.revision || 0) + 1
+        return
+      }
+      api.importText(world, text)
+      return
+    }
+    if (kind === "copy") {
+      if (code === 0) bumpStatus("Copied the course.")
+      else bumpStatus("Could not copy the course.")
+      return
+    }
+    if (kind === "export") {
+      if (code === 0) bumpStatus("Exported the course.")
+      else bumpStatus("Could not save.")
+      return
+    }
+    if (kind === "save-course" && code === 0) noteDigest(jobCourseId, jobBody)
+    if (kind === "delete-course" && code === 0) dropDigest(jobCourseId)
+    if ((kind === "save-settings" || kind === "save-scores" || kind === "save-course") && code !== 0) {
+      saveNotBefore = Date.now() + 4000
+      if (world) {
+        world.savePending = true
+        world.status = "Could not save."
+        world.revision = (world.revision || 0) + 1
+      }
+    }
+    if (kind === "delete-course" && code !== 0) bumpStatus("Left a course file in place.")
+  }
+
+  function finishFlight(code) {
+    if (!busy || flight === closedFlight) return
+    closedFlight = flight
+    deadline.stop()
+    grace.stop()
+    failWatch.stop()
+    var kind = jobKind
+    var codeNow = code
+    var text = (flightAbort || outOverflow) ? "" : outBuf
+    var aborted = flightAbort || outOverflow
+    busy = false
+    if (kind.indexOf("save") === 0 || kind === "delete-course")
+      saveJobs = Math.max(0, saveJobs - 1)
+    applyJob(kind, aborted && codeNow === 0 ? 3 : codeNow, text)
+    jobKind = ""
+    jobBody = ""
+    outBuf = ""
+    pump()
+  }
+
+  function readTheme(done) {
+    themeDone = done
+    if (themePending) return
+    themePending = true
+    enqueue({ op: "read-theme", kind: "theme" })
+  }
+
+  function importClipboard() {
+    enqueue({ op: "paste", kind: "paste" })
+  }
+
+  function refreshInbox() {
+    enqueue({ op: "list-inbox", kind: "inbox" })
+  }
+
+  function readInbox(name) {
+    if (!inboxOk(name)) {
+      if (world) {
+        world.importError = "Could not read that course."
+        world.revision = (world.revision || 0) + 1
+      }
+      return
+    }
+    enqueue({ op: "read-inbox", arg: name, kind: "inbox-read" })
+  }
+
+  function exportCourse() {
+    if (!world || !world.course) return
+    var json = canonical(world.course)
+    if (!json) return
+    enqueue({ op: "copy", kind: "copy", body: json })
+    var id = String(world.course.id || "")
+    if (idOk(id)) enqueue({ op: "write-export", arg: id, kind: "export", body: json, courseId: id })
+  }
+
+  function flushSave() {
+    if (!bootDone || !api || !world) return
+    if (saveJobs > 0) return
+    if (Date.now() < saveNotBefore) return
+    if (!world.savePending && !(world.deletedIds && world.deletedIds.length)) return
+    var pack = api.takeSave(world)
+    if (!pack) return
+    var n = 0
+    if (!settingsBlocked) {
+      enqueue({ op: "write", arg: "settings", kind: "save-settings", body: JSON.stringify(pack.settings) })
+      n++
+    }
+    if (!scoresBlocked) {
+      enqueue({ op: "write", arg: "scores", kind: "save-scores", body: JSON.stringify(pack.best) })
+      n++
+    }
+    if (!coursesBlocked) {
+      var customs = pack.customs || []
+      for (var i = 0; i < customs.length; i++) {
+        var course = customs[i]
+        if (!course || !idOk(course.id)) continue
+        var json = canonical(course)
+        if (!json || courseDigest[course.id] === json) continue
+        enqueue({ op: "write-course", arg: course.id, kind: "save-course", body: json, courseId: course.id })
+        n++
+      }
+      var deleted = pack.deleted || []
+      for (var d = 0; d < deleted.length; d++) {
+        var id = String(deleted[d] || "")
+        if (!idOk(id)) continue
+        enqueue({ op: "delete-course", arg: id, kind: "delete-course", courseId: id })
+        n++
+      }
+    }
+    saveJobs = n
+  }
+
+  function boot() {
+    api = Session.OmaSession.bind({
+      engine: Engine.OmaEngine,
+      course: Course.OmaCourse,
+      rules: Rules.OmaRules,
+      courses: Courses.OmaCourses
+    })
+    world = api.create()
+    world.allowEditor = false
+    enqueue({ op: "read", arg: "settings", kind: "boot-settings" })
+    enqueue({ op: "read", arg: "scores", kind: "boot-scores" })
+    enqueue({ op: "list-courses", kind: "boot-list" })
+  }
+
+  Timer {
+    id: deadline
+    interval: 8000
+    repeat: false
+    onTriggered: root.stopFlight()
+  }
+
+  Timer {
+    id: grace
+    interval: 700
+    repeat: false
+    onTriggered: if (proc.running) proc.signal(9)
+  }
+
+  Timer {
+    interval: 400
+    repeat: true
+    running: true
+    onTriggered: root.flushSave()
+  }
+
+  Process {
+    id: proc
+    clearEnvironment: true
+    environment: ({
+      PATH: "/usr/bin",
+      WAYLAND_DISPLAY: Quickshell.env("WAYLAND_DISPLAY") || "",
+      XDG_RUNTIME_DIR: Quickshell.env("XDG_RUNTIME_DIR") || ""
+    })
+    stdinEnabled: false
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) { root.pushOut(chunk) }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) { root.pushErr(chunk) }
+    }
+    onStarted: {
+      if (root.cancelEarly || root.flightAbort) {
+        var pid = root.pidOf()
+        if (pid) proc.signal(15)
+        grace.restart()
+        return
+      }
+      if (stdinEnabled && root.jobWrite) {
+        write(root.jobBody)
+        stdinEnabled = false
+      }
+    }
+    onExited: function(code) {
+      failWatch.stop()
+      root.finishFlight(code)
+    }
+    onRunningChanged: {
+      // FailedToStart never emits exited. A normal exit emits both, so the
+      // real code wins and this timer only covers a start that never began.
+      if (running || !root.busy || root.jobKind === "") return
+      root.failFlight = root.flight
+      failWatch.restart()
+    }
+  }
+
+  Timer {
+    id: failWatch
+    interval: 40
+    repeat: false
+    onTriggered: {
+      if (!root.busy || root.flight !== root.failFlight || proc.running) return
+      root.finishFlight(3)
+    }
+  }
+
+  Theme {
+    id: theme
+    onFileNeeded: root.readTheme(function(extra) {
+      theme.applyFile(JSON.stringify(extra || {}))
+    })
+  }
+  Sfx { id: sfx }
+
+  Timer {
+    interval: 32
+    repeat: true
+    running: root.surface !== ""
+    onTriggered: root.drainSfx()
+  }
+
+  IpcHandler {
+    id: ipc
+    target: "io.github.07dcolem.omaputt"
+    function openPanel(): string { return root.openPanel() }
+    function openWindow(): string { return root.openWindow() }
+    function openFullscreen(): string { return root.openFullscreen() }
+    function close(): string { return root.close() }
+    Component.onCompleted: {
+      // QML cannot declare function open-panel(). defineProperty keeps the
+      // name enumerable so the shell's for-in scan sees it. Length stays 0.
+      var pairs = [
+        ["open-panel", openPanel],
+        ["open-window", openWindow],
+        ["open-fullscreen", openFullscreen]
+      ]
+      for (var i = 0; i < pairs.length; i++) {
+        Object.defineProperty(ipc, pairs[i][0], {
+          enumerable: true,
+          configurable: true,
+          writable: true,
+          value: pairs[i][1]
+        })
+      }
+    }
+  }
+
+  FloatingWindow {
+    id: window
+    title: "OmaPutt"
+    minimumSize: Qt.size(640, 480)
+    implicitWidth: 960
+    implicitHeight: 700
+    color: root.windowColor
+    visible: false
+    onVisibleChanged: {
+      if (!visible && root.surface === "window") root.close()
+    }
+
+    GameView {
+      id: windowGame
+      anchors.fill: parent
+      world: root.world
+      api: root.api
+      colors: root.colors
+      fontFamily: root.fontFamily
+      allowEditor: true
+      hostName: "window"
+      active: root.surface === "window"
+      inboxNames: root.inboxNames
+      onCloseRequested: root.close()
+      onSurfaceRequested: function(name) { root.showSurface(name) }
+      onExportRequested: root.exportCourse()
+      onClipboardRequested: root.importClipboard()
+      onInboxRequested: function(name) { root.readInbox(name) }
+      onInboxRefresh: root.refreshInbox()
+    }
+  }
+
+  Component.onCompleted: {
+    boot()
+    readTheme(function(extra) {
+      theme.applyFile(JSON.stringify(extra || {}))
+    })
+  }
+  Component.onDestruction: {
+    deadline.stop()
+    grace.stop()
+    if (proc.running) proc.signal(15)
+  }
+}

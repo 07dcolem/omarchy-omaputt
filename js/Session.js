@@ -521,7 +521,11 @@ var OmaSession = (function () {
     }
 
     function openEditorNew(w) {
-      if (!w.allowEditor) return
+      if (!w.allowEditor) {
+        w.status = "The editor is in the window and full screen."
+        bump(w)
+        return
+      }
       if (w.customs.length >= MAX_COURSES) {
         w.status = "Course list is full."
         bump(w)
@@ -543,7 +547,11 @@ var OmaSession = (function () {
     }
 
     function editCopy(w, id) {
-      if (!w.allowEditor) return
+      if (!w.allowEditor) {
+        w.status = "The editor is in the window and full screen."
+        bump(w)
+        return
+      }
       var src = Courses.byId(id)
       if (!src) {
         var i = customIndex(w, id)

@@ -1,0 +1,1119 @@
+import QtQuick
+import "js/Palette.js" as PaletteJs
+
+// One course view for the panel, the window, and full screen.
+// Terrain is a Canvas. The ball, flag, aim line, and HUD are scene items.
+// This file does not import Quickshell or the shell Commons module.
+Item {
+  id: root
+
+  property var world: null
+  property var api: null
+  property var palette: null
+  property var colors: null
+  property string fontFamily: "sans-serif"
+  property bool allowEditor: false
+  property bool active: false
+  property string hostName: "panel"
+  focus: true
+  property var inboxNames: []
+
+  signal closeRequested()
+  signal surfaceRequested(string name)
+  signal exportRequested()
+  signal clipboardRequested()
+  signal inboxRequested(string name)
+  signal inboxRefresh()
+
+  property var holeObj: null
+  property string screenName: "picker"
+  property string overlayName: ""
+  property string courseName: ""
+  property string courseId: ""
+  property string holeName: ""
+  property string authorName: ""
+  property string statusLine: ""
+  property string messageLine: ""
+  property string holeWord: ""
+  property string windLabel: ""
+  property string lieLabel: ""
+  property string toolName: "green"
+  property int holeNumber: 1
+  property int holeCount: 0
+  property int par: 3
+  property int strokes: 0
+  property int roundStrokes: 0
+  property string roundRel: "E"
+  property real aimAngle: -1.57
+  property real aimPower: 0
+  property bool aimActive: false
+  property real ballX: 1
+  property real ballY: 1
+  property real cupX: 1
+  property real cupY: 1
+  property real windAngle: 0
+  property real windMph: 0
+  property bool terrainOn: false
+  property real inspectX: 0
+  property real inspectY: 0
+  property real inspectZoom: 1
+  property real trauma: 0
+  property bool muted: true
+  property bool shakeOn: true
+  property bool customCourse: false
+  property string phaseName: "aim"
+  property var bits: []
+  property var menuItems: []
+  property string menuSig: ""
+  property string helpBody: ""
+  property string cardBody: ""
+  property string importLine: ""
+  property int cursorC: 0
+  property int cursorR: 0
+  property real sinkT: 0
+  property int cols: 1
+  property int rows: 1
+  property string paintKey: ""
+  property bool ornamentMill: false
+
+  readonly property int topBar: 58
+  readonly property int bottomBar: (screenName === "editor" && allowEditor) ? 168 : 28
+  readonly property real tile: {
+    if (cols < 1 || rows < 1) return 8
+    var hud = topBar + bottomBar
+    var w = Math.max(1, width - hud)
+    var h = Math.max(1, height - hud)
+    return Math.max(4, Math.floor(Math.min(w / cols, h / rows)))
+  }
+  readonly property bool showMenu: menuItems.length > 0
+
+  onActiveChanged: if (active) {
+    pull()
+    canvas.requestPaint()
+    root.forceActiveFocus()
+  }
+
+  function tone(key, fallback) {
+    var pal = (palette && palette.void) ? palette : (colors || {})
+    var value = pal ? pal[key] : ""
+    if (typeof value === "string" && value.length > 0) return value
+    return "transparent"
+  }
+
+  function rebuildMenu() {
+    var items = []
+    if (!api || !world) {
+      menuItems = items
+      return
+    }
+    if (overlayName === "pause") {
+      items = [
+        { id: "resume", label: "Resume" },
+        { id: "retry", label: "Retry hole" },
+        { id: "picker", label: "Course picker" },
+        { id: "mute", label: muted ? "Unmute" : "Mute" },
+        { id: "shake", label: shakeOn ? "Shake off" : "Shake on" },
+        { id: "window", label: "Window" },
+        { id: "fullscreen", label: "Full screen" },
+        { id: "panel", label: "Panel" },
+        { id: "close", label: "Close" }
+      ]
+    } else if (overlayName === "hole") {
+      items = [
+        { id: "next", label: "Next hole" },
+        { id: "retry", label: "Retry" },
+        { id: "card", label: "Scorecard" },
+        { id: "picker", label: "Course picker" }
+      ]
+    } else if (overlayName === "card") {
+      items = [{ id: "resume", label: "Back" }]
+    } else if (overlayName === "help") {
+      items = [{ id: "resume", label: "Back" }]
+    } else if (overlayName === "settings") {
+      items = [
+        { id: "shake", label: shakeOn ? "Shake on" : "Shake off" },
+        { id: "mute", label: muted ? "Muted" : "Sound on" },
+        { id: "resume", label: "Back" }
+      ]
+    } else if (overlayName === "import") {
+      items = [{ id: "clipboard", label: "Import from clipboard" }, { id: "inbox-refresh", label: "Refresh inbox" }]
+      var names = inboxNames || []
+      for (var i = 0; i < names.length && i < 50; i++)
+        items.push({ id: "inbox:" + names[i], label: names[i] })
+      items.push({ id: "resume", label: "Back" })
+    } else if (screenName === "picker") {
+      var list = api.courseList(world)
+      for (var c = 0; c < list.length; c++) {
+        var row = list[c]
+        var best = row.best == null ? "" : ("  best " + row.best)
+        items.push({ id: "play:" + row.id, label: row.name + "  par " + row.par + best })
+      }
+      if (allowEditor) {
+        items.push({ id: "new", label: "New course" })
+        if (courseId) items.push({ id: "edit", label: "Edit a copy" })
+      }
+      items.push({ id: "settings", label: "Settings" })
+    }
+    menuItems = items
+  }
+
+  function pull() {
+    if (!api || !world) return
+    api.tick(world, 0.016)
+    var summary = api.summary(world)
+    var hole = api.holeAt(world)
+    screenName = summary.screen
+    overlayName = summary.overlay
+    courseName = summary.courseName
+    courseId = summary.courseId
+    holeName = summary.holeName
+    authorName = summary.author
+    statusLine = summary.status
+    messageLine = summary.message
+    holeWord = summary.holeWord
+    windLabel = summary.windText
+    lieLabel = summary.lie
+    toolName = summary.tool
+    holeNumber = summary.holeIndex + 1
+    holeCount = summary.holeCount
+    par = summary.par
+    strokes = summary.strokes
+    roundStrokes = summary.roundStrokes
+    roundRel = summary.roundRel
+    aimAngle = summary.aimAngle
+    aimPower = summary.aimPower
+    terrainOn = summary.terrain
+    muted = summary.muted
+    shakeOn = summary.shake
+    customCourse = summary.custom
+    phaseName = summary.phase
+    windAngle = summary.windAngle
+    windMph = summary.windMph
+    holeObj = hole
+    if (hole) {
+      cols = hole.cols
+      rows = hole.rows
+      cupX = hole.cup.x
+      cupY = hole.cup.y
+      ornamentMill = hole.ornament === "mill"
+    }
+    if (world.sim && world.sim.ball) {
+      ballX = world.sim.ball.x
+      ballY = world.sim.ball.y
+    }
+    aimActive = !!(world.aim && world.aim.active)
+    trauma = world.trauma || 0
+    sinkT = world.sinkT || 0
+    importLine = summary.importError || ""
+    if (world.editor) {
+      cursorC = world.editor.cursorC || 0
+      cursorR = world.editor.cursorR || 0
+    }
+    if (world.inspect) {
+      inspectX = world.inspect.x
+      inspectY = world.inspect.y
+      inspectZoom = world.inspect.zoom || 1
+    }
+    var nextBits = []
+    var parts = world.particles || []
+    for (var i = 0; i < parts.length && i < 48; i++) nextBits.push(parts[i])
+    bits = nextBits
+    var editRev = screenName === "editor" ? (world.revision || 0) : 0
+    var holeId = hole && hole.id ? hole.id : ""
+    var key = [courseId, holeId, cols, rows, editRev, tone("void"), tone("turf"), width, height].join("|")
+    if (key !== paintKey) {
+      paintKey = key
+      canvas.requestPaint()
+      if (flagMark) flagMark.requestPaint()
+    }
+    if (fx) fx.requestPaint()
+    var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
+    if (screenName === "picker" && api.courseList)
+      sig += "/" + api.courseList(world).length
+    if (sig !== menuSig) {
+      menuSig = sig
+      rebuildMenu()
+      helpBody = helpFor(screenName, overlayName)
+      cardBody = cardFor()
+      if (menuItems.length) Qt.callLater(function() { Qt.callLater(root.focusFirst) })
+      else if (active) Qt.callLater(function() { root.forceActiveFocus() })
+    }
+    var asked = api.takeSurfaceRequest(world)
+    if (asked) surfaceRequested(asked)
+  }
+
+  function helpFor(screen, overlay) {
+    if (overlay === "import")
+      return "Import\nEnter activates the focused row.\nEsc closes this list."
+    if (screen === "editor")
+      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab reaches the toolbar. Esc leaves the editor."
+    if (screen === "picker")
+      return "Courses\nArrows move. Enter plays the focused course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nHold Space to charge. Enter putts.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P or Esc pauses. ? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+  }
+
+  function cardFor() {
+    if (!world || !world.course) return ""
+    var lines = []
+    var scores = world.scores || []
+    var holes = world.course.holes || []
+    for (var i = 0; i < holes.length; i++) {
+      var got = scores[i] == null ? "-" : String(scores[i])
+      lines.push((i + 1) + "  " + holes[i].name + "  par " + holes[i].par + "  " + got)
+    }
+    return lines.join("\n")
+  }
+
+  function act(id) {
+    if (!api || !world) return
+    if (id === "resume") api.closeOverlay(world)
+    else if (id === "retry") api.restartHole(world)
+    else if (id === "next") api.advance(world)
+    else if (id === "picker") api.quitRound(world)
+    else if (id === "mute") api.toggleMute(world)
+    else if (id === "shake") api.toggleShake(world)
+    else if (id === "card") api.setOverlay(world, "card")
+    else if (id === "window") surfaceRequested("window")
+    else if (id === "fullscreen") surfaceRequested("fullscreen")
+    else if (id === "panel") surfaceRequested("panel")
+    else if (id === "close") closeRequested()
+    else if (id === "new") api.openEditorNew(world)
+    else if (id === "edit") api.editCopy(world, courseId)
+    else if (id === "settings") api.setOverlay(world, "settings")
+    else if (id === "clipboard") clipboardRequested()
+    else if (id === "inbox-refresh") inboxRefresh()
+    else if (id.indexOf("inbox:") === 0) inboxRequested(id.substring(6))
+    else if (id.indexOf("play:") === 0) api.startId(world, id.substring(5))
+    menuSig = ""
+    pull()
+  }
+
+  function focusables() {
+    var items = []
+    var seen = []
+    function walk(node) {
+      if (!node || seen.length > 500) return
+      for (var s = 0; s < seen.length; s++) if (seen[s] === node) return
+      seen.push(node)
+      var kids = node.children || []
+      for (var i = 0; i < kids.length; i++) {
+        var child = kids[i]
+        if (!child || child.visible === false) continue
+        if (child.objectName === "focus" || child.objectName === "line") items.push(child)
+        walk(child)
+      }
+      if (node.contentItem && node.contentItem !== node) walk(node.contentItem)
+    }
+    walk(root)
+    return items
+  }
+
+  function controlFocused() {
+    var items = focusables()
+    for (var i = 0; i < items.length; i++) if (items[i].activeFocus) return items[i]
+    return null
+  }
+
+  function moveFocus(dir) {
+    var items = focusables()
+    if (!items.length) return false
+    var idx = -1
+    for (var i = 0; i < items.length; i++) if (items[i].activeFocus) idx = i
+    if (idx < 0) return false
+    var next = items[(idx + dir + items.length) % items.length]
+    next.forceActiveFocus()
+    return true
+  }
+
+  function focusFirst() {
+    if (!showMenu || !menuRep || !menuRep.count) return
+    var item = menuRep.itemAt(0)
+    if (item) item.forceActiveFocus()
+  }
+
+  function editorBlocked() {
+    if (!world) return
+    world.status = "The editor is in the window and full screen."
+    world.revision = (world.revision || 0) + 1
+  }
+
+  function handleKey(event) {
+    if (!api || !world) {
+      if (event.key === Qt.Key_Escape) { closeRequested(); event.accepted = true }
+      return
+    }
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+    if (ctrl && event.key === Qt.Key_1) { surfaceRequested("panel"); event.accepted = true; return }
+    if (ctrl && event.key === Qt.Key_2) { surfaceRequested("window"); event.accepted = true; return }
+    if (ctrl && event.key === Qt.Key_3) { surfaceRequested("fullscreen"); event.accepted = true; return }
+    var held = controlFocused()
+    var arrows = event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
+    var wasd = event.key === Qt.Key_A || event.key === Qt.Key_D || event.key === Qt.Key_W || event.key === Qt.Key_S
+    if (held && held.objectName === "focus" && (arrows || wasd)) {
+      var dir = (event.key === Qt.Key_Left || event.key === Qt.Key_Up || event.key === Qt.Key_A || event.key === Qt.Key_W) ? -1 : 1
+      moveFocus(dir)
+      event.accepted = true
+      return
+    }
+    if (held && held.objectName === "line" && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+      moveFocus(event.key === Qt.Key_Up ? -1 : 1)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_F1 || event.key === Qt.Key_Question || event.text === "?") {
+      api.setOverlay(world, overlayName === "help" ? "" : "help")
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (event.key === Qt.Key_M && !ctrl) {
+      api.toggleMute(world)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_F && !ctrl) {
+      var order = ["panel", "window", "fullscreen"]
+      var at = order.indexOf(hostName)
+      if (at < 0) at = 0
+      surfaceRequested(order[(at + 1) % 3])
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Escape) {
+      if (overlayName) api.closeOverlay(world)
+      else closeRequested()
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (event.key === Qt.Key_P && !ctrl) {
+      if (overlayName === "pause") api.closeOverlay(world)
+      else if (!overlayName && screenName === "play") api.setOverlay(world, "pause")
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (overlayName === "hole" && (event.key === Qt.Key_N || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+      api.advance(world)
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (overlayName) return
+    if (event.key === Qt.Key_E && !ctrl) {
+      if (!allowEditor) editorBlocked()
+      else if (screenName !== "editor") {
+        if (courseId) api.editCopy(world, courseId)
+        else api.openEditorNew(world)
+      }
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (screenName === "editor" && allowEditor) {
+      var step = shift ? 4 : 1
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_A) api.editorMove(world, -step, 0)
+      else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) api.editorMove(world, step, 0)
+      else if (event.key === Qt.Key_Up || event.key === Qt.Key_W) api.editorMove(world, 0, -step)
+      else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) api.editorMove(world, 0, step)
+      else if (event.key === Qt.Key_BracketLeft) api.cycleTool(world, -1)
+      else if (event.key === Qt.Key_BracketRight) api.cycleTool(world, 1)
+      else if (!event.isAutoRepeat && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) api.editorPaint(world)
+      else if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal || event.key === Qt.Key_PageUp) api.editorHeight(world, 1)
+      else if (event.key === Qt.Key_Minus || event.key === Qt.Key_PageDown) api.editorHeight(world, -1)
+      else if (ctrl && shift && event.key === Qt.Key_Z) api.redoEdit(world)
+      else if (ctrl && event.key === Qt.Key_Z) api.undoEdit(world)
+      else return
+      event.accepted = true
+      return
+    }
+    if (screenName !== "play") return
+    if (terrainOn) {
+      var pan = shift ? 0.25 : 0.6
+      if (event.key === Qt.Key_Left || event.key === Qt.Key_A) api.panInspect(world, -pan, 0)
+      else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) api.panInspect(world, pan, 0)
+      else if (event.key === Qt.Key_Up || event.key === Qt.Key_W) api.panInspect(world, 0, -pan)
+      else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) api.panInspect(world, 0, pan)
+      else if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) api.zoomInspect(world, 1.1)
+      else if (event.key === Qt.Key_Minus) api.zoomInspect(world, 0.9)
+      else if (event.key === Qt.Key_T) api.toggleTerrain(world)
+      else return
+      event.accepted = true
+      return
+    }
+    var aimStep = shift ? 0.03 : 0.08
+    var powerStep = shift ? 0.015 : 0.05
+    if (event.key === Qt.Key_Left || event.key === Qt.Key_A) api.nudgeAim(world, -aimStep)
+    else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) api.nudgeAim(world, aimStep)
+    else if (event.key === Qt.Key_Up || event.key === Qt.Key_W) api.nudgePower(world, powerStep)
+    else if (event.key === Qt.Key_Down || event.key === Qt.Key_S) api.nudgePower(world, -powerStep)
+    else if (event.key === Qt.Key_Space && !event.isAutoRepeat) api.setCharging(world, true)
+    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) api.shoot(world)
+    else if (event.key === Qt.Key_R) api.restartHole(world)
+    else if (event.key === Qt.Key_N) api.advance(world)
+    else if (event.key === Qt.Key_T) api.toggleTerrain(world)
+    else return
+    event.accepted = true
+  }
+
+  Keys.onPressed: function(event) { root.handleKey(event) }
+  Keys.onReleased: function(event) {
+    if (event.isAutoRepeat) return
+    if (event.key === Qt.Key_Space && api && world) api.setCharging(world, false)
+  }
+
+  Timer {
+    interval: 16
+    repeat: true
+    running: root.active && root.world && root.api
+    onTriggered: root.pull()
+  }
+
+  Rectangle {
+    anchors.fill: parent
+    color: root.tone("void", "black")
+  }
+
+  Text {
+    id: title
+    x: 8
+    y: 4
+    width: parent.width - 16
+    text: root.screenName === "picker" ? "OmaPutt" : (root.courseName + "   " + root.holeNumber + "/" + root.holeCount + "  " + root.holeName)
+    color: root.tone("text", "white")
+    font.family: root.fontFamily
+    font.pixelSize: 14
+    elide: Text.ElideRight
+    textFormat: Text.PlainText
+  }
+
+  Text {
+    x: 8
+    y: 24
+    width: parent.width * 0.62
+    text: root.screenName === "play"
+          ? ("Par " + root.par + "   " + root.strokes + "   " + root.roundRel + "   " + root.lieLabel + "   " + root.windLabel)
+          : root.statusLine
+    color: root.tone("textDim", "white")
+    font.family: root.fontFamily
+    font.pixelSize: 12
+    elide: Text.ElideRight
+    textFormat: Text.PlainText
+  }
+
+  Row {
+    anchors.right: parent.right
+    anchors.top: parent.top
+    anchors.margins: 6
+    spacing: 4
+    FocusButton {
+      label: root.muted ? "Muted" : "Sound"
+      fill: root.tone("panel", "black")
+      ink: root.tone("text", "white")
+      ring: root.tone("focus", "white")
+      fontFamily: root.fontFamily
+      onActivated: if (root.api && root.world) root.api.toggleMute(root.world)
+    }
+    FocusButton {
+      visible: root.screenName === "play"
+      label: "Pause"
+      fill: root.tone("panel", "black")
+      ink: root.tone("text", "white")
+      ring: root.tone("focus", "white")
+      fontFamily: root.fontFamily
+      onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause") 
+    }
+    FocusButton {
+      visible: root.screenName === "play"
+      label: "Menu"
+      fill: root.tone("button", "white")
+      ink: root.tone("buttonText", "black")
+      ring: root.tone("focus", "white")
+      fontFamily: root.fontFamily
+      onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause")
+    }
+  }
+
+  Item {
+    id: stage
+    x: 4
+    y: root.topBar
+    width: parent.width - 8
+    height: parent.height - root.topBar - root.bottomBar
+    clip: true
+
+    Item {
+      id: layer
+      width: root.cols * root.tile
+      height: root.rows * root.tile
+      transformOrigin: Item.TopLeft
+      scale: root.terrainOn ? root.inspectZoom : 1
+      x: root.terrainOn
+         ? stage.width / 2 - root.inspectX * root.tile * scale
+         : (stage.width - width) / 2 + (root.shakeOn ? Math.sin(root.trauma * 40) * 5 * root.trauma : 0)
+      y: root.terrainOn
+         ? stage.height / 2 - root.inspectY * root.tile * scale
+         : (stage.height - height) / 2
+
+      Canvas {
+        id: canvas
+        anchors.fill: parent
+        onPaint: {
+          var ctx = getContext("2d")
+          if (!ctx) return
+          ctx.reset()
+          var hole = root.holeObj
+          var tile = root.tile
+          var pal = root.colors || {}
+          if (pal.void) {
+            ctx.fillStyle = pal.void
+            ctx.fillRect(0, 0, width, height)
+          }
+          if (!hole || !hole.surfaces) return
+          var shade = PaletteJs.OmaPalette.shade
+          var cols = hole.cols
+          var rows = hole.rows
+          for (var r = 0; r < rows; r++) {
+            for (var c = 0; c < cols; c++) {
+              var surf = hole.surfaces[r * cols + c]
+              var h = hole.heights ? (hole.heights[r * cols + c] || 0) : 0
+              if (h > 8) h = 8
+              if (h < -2) h = -2
+              var base = pal.rough
+              var alt = base
+              if (surf === "green") {
+                base = pal.turf
+                alt = pal.turfAlt || base
+              } else if (surf === "fairway") {
+                base = pal.fairway
+                alt = pal.fairwayAlt || base
+              } else if (surf === "sand") {
+                base = pal.sand
+                alt = base
+              } else if (surf === "water") {
+                base = pal.water
+                alt = base
+              } else if (surf === "wall") {
+                base = pal.wall
+                alt = base
+              } else if (surf === "void") {
+                base = pal.void
+                alt = base
+              }
+              var color = ((c + r) % 2 === 0) ? base : alt
+              if (!color) continue
+              try { color = shade(color, h) } catch (e) {}
+              var x = c * tile
+              var y = r * tile
+              ctx.fillStyle = color
+              ctx.fillRect(x, y, tile + 0.5, tile + 0.5)
+              if (surf === "sand" && pal.sand) {
+                var rake = pal.shadow || color
+                try { rake = shade(pal.sand, h - 1.2) } catch (e2) {}
+                ctx.strokeStyle = rake
+                ctx.lineWidth = 1
+                ctx.beginPath()
+                for (var k = 1; k <= 3; k++) {
+                  var yy = y + (tile * k) / 4
+                  ctx.moveTo(x + 2, yy)
+                  ctx.lineTo(x + tile - 2, yy)
+                }
+                ctx.stroke()
+              } else if (surf === "water" && pal.waterHi) {
+                ctx.strokeStyle = pal.waterHi
+                ctx.beginPath()
+                ctx.arc(x + tile * 0.45, y + tile * 0.42, Math.max(1, tile * 0.18), 0, Math.PI)
+                ctx.stroke()
+              } else if (surf === "wall" && pal.wallSide) {
+                var inset = Math.max(1, tile * 0.14)
+                var side = pal.wallSide
+                try { side = shade(pal.wallSide, h) } catch (e3) {}
+                ctx.fillStyle = side
+                ctx.fillRect(x + inset, y + inset, tile - inset * 2, tile - inset * 2)
+                ctx.strokeStyle = pal.shadow || side
+                ctx.beginPath()
+                ctx.moveTo(x + inset, y + tile * 0.46)
+                ctx.lineTo(x + tile - inset, y + tile * 0.46)
+                ctx.stroke()
+              }
+            }
+          }
+          if (root.ornamentMill && hole.cup && pal.pole && pal.flag) {
+            var mx = hole.cup.x * tile
+            var my = hole.cup.y * tile - tile * 0.85
+            ctx.fillStyle = pal.pole
+            ctx.fillRect(mx - Math.max(1, tile * 0.04), my, Math.max(2, tile * 0.08), tile * 0.7)
+            ctx.fillStyle = pal.flag
+            ctx.beginPath()
+            ctx.moveTo(mx, my)
+            ctx.lineTo(mx + tile * 0.42, my + tile * 0.16)
+            ctx.lineTo(mx, my + tile * 0.32)
+            ctx.fill()
+          }
+        }
+      }
+
+      Canvas {
+        id: fx
+        anchors.fill: parent
+        onPaint: {
+          var ctx = getContext("2d")
+          if (!ctx) return
+          ctx.clearRect(0, 0, width, height)
+          var tile = root.tile
+          var pal = (root.palette && root.palette.void) ? root.palette : (root.colors || {})
+          var w = root.world
+          if (!w || !pal) return
+          var preview = w.preview || []
+          if (preview.length > 1 && pal.aim) {
+            ctx.strokeStyle = pal.aim
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            ctx.moveTo(preview[0].x * tile, preview[0].y * tile)
+            for (var i = 1; i < preview.length; i++)
+              ctx.lineTo(preview[i].x * tile, preview[i].y * tile)
+            ctx.stroke()
+          }
+          var trail = w.sim && w.sim.trail ? w.sim.trail : []
+          if (trail.length && pal.aim) {
+            ctx.fillStyle = pal.aim
+            for (var t = 0; t < trail.length; t++)
+              ctx.fillRect(trail[t].x * tile - 1, trail[t].y * tile - 1, 2, 2)
+          }
+          var parts = root.bits || []
+          for (var p = 0; p < parts.length; p++) {
+            var bit = parts[p]
+            var col = pal.particle
+            if (bit.kind === "splash") col = pal.splash
+            else if (bit.kind === "sand") col = pal.sand
+            else if (bit.kind === "spark") col = pal.spark
+            if (!col) continue
+            ctx.globalAlpha = Math.max(0, Math.min(1, (bit.life || 0) / (bit.max || 0.5)))
+            ctx.fillStyle = col
+            ctx.fillRect(bit.x * tile, bit.y * tile, 3, 3)
+          }
+          ctx.globalAlpha = 1
+        }
+      }
+
+      Rectangle {
+        visible: root.screenName === "play" || root.screenName === "editor"
+        x: root.cupX * root.tile - root.tile * 0.16
+        y: root.cupY * root.tile - root.tile * 0.16
+        width: root.tile * 0.32
+        height: root.tile * 0.32
+        radius: width / 2
+        color: root.tone("cup", "black")
+        border.width: 1
+        border.color: root.tone("cupRim", "white")
+      }
+
+      Rectangle {
+        visible: root.screenName === "play"
+        x: root.cupX * root.tile
+        y: root.cupY * root.tile - root.tile * 0.85
+        width: Math.max(1, root.tile * 0.06)
+        height: root.tile * 0.7
+        color: root.tone("pole", "white")
+      }
+
+      Canvas {
+        id: flagMark
+        visible: root.screenName === "play"
+        x: root.cupX * root.tile
+        y: root.cupY * root.tile - root.tile * 0.85
+        width: root.tile * 0.55
+        height: root.tile * 0.36
+        onPaint: {
+          var ctx = getContext("2d")
+          ctx.reset()
+          ctx.fillStyle = root.tone("flag", "white")
+          ctx.beginPath()
+          ctx.moveTo(0, 0)
+          ctx.lineTo(width, height * 0.45)
+          ctx.lineTo(0, height)
+          ctx.fill()
+        }
+        onVisibleChanged: requestPaint()
+        Component.onCompleted: requestPaint()
+      }
+
+      Rectangle {
+        visible: root.screenName === "play" && root.aimActive && !root.terrainOn
+        x: root.ballX * root.tile
+        y: root.ballY * root.tile
+        width: Math.max(4, root.aimPower * 148 / (layer.scale > 0 ? layer.scale : 1))
+        height: 2
+        color: root.tone("aim", "white")
+        transformOrigin: Item.Left
+        rotation: root.aimAngle * 180 / Math.PI
+      }
+
+      Rectangle {
+        visible: root.screenName === "play" || root.screenName === "editor"
+        x: root.ballX * root.tile - root.tile * 0.14
+        y: root.ballY * root.tile - root.tile * 0.14
+        width: root.tile * 0.28
+        height: root.tile * 0.28
+        scale: Math.max(0.15, 1 - root.sinkT * 0.85)
+        radius: width / 2
+        color: root.tone("ball", "white")
+        border.width: 2
+        border.color: root.tone("ballRing", "black")
+      }
+
+      Rectangle {
+        visible: root.screenName === "editor" && root.allowEditor && root.holeObj
+        x: root.cursorC * root.tile
+        y: root.cursorR * root.tile
+        width: root.tile
+        height: root.tile
+        color: "transparent"
+        border.width: 2
+        border.color: root.tone("focus")
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton
+      hoverEnabled: false
+      property bool dragging: false
+      property real lastX: 0
+      property real lastY: 0
+
+      function localCell(mx, my) {
+        var scale = layer.scale > 0 ? layer.scale : 1
+        return {
+          c: Math.floor((mx - layer.x) / (root.tile * scale)),
+          r: Math.floor((my - layer.y) / (root.tile * scale))
+        }
+      }
+
+      onPressed: function(mouse) {
+        root.forceActiveFocus()
+        if (root.overlayName || root.showMenu) return
+        if (root.screenName === "editor") {
+          if (!root.allowEditor) return
+          var cell = localCell(mouse.x, mouse.y)
+          if (root.api) root.api.editorPointer(root.world, cell.c, cell.r, true)
+          return
+        }
+        dragging = true
+        lastX = mouse.x
+        lastY = mouse.y
+      }
+      onPositionChanged: function(mouse) {
+        if (root.overlayName || root.showMenu) return
+        if (root.screenName === "editor") {
+          if (!root.allowEditor) return
+          var cell = localCell(mouse.x, mouse.y)
+          if (root.api && root.world && root.world.editor && root.world.editor.stroking)
+            root.api.editorPointer(root.world, cell.c, cell.r, false)
+          return
+        }
+        if (!dragging || !root.api) return
+        if (root.terrainOn) {
+          var scale = layer.scale > 0 ? layer.scale : 1
+          root.api.panInspect(root.world, (lastX - mouse.x) / (root.tile * scale), (lastY - mouse.y) / (root.tile * scale))
+          lastX = mouse.x
+          lastY = mouse.y
+          return
+        }
+        var scale2 = layer.scale > 0 ? layer.scale : 1
+        var bx = layer.x + root.ballX * root.tile * scale2
+        var by = layer.y + root.ballY * root.tile * scale2
+        root.api.aimFromDrag(root.world, mouse.x - bx, mouse.y - by)
+      }
+      onReleased: function(mouse) {
+        if (root.screenName === "editor") {
+          if (root.api) root.api.editorPointerUp(root.world)
+          return
+        }
+        if (!dragging) return
+        dragging = false
+        if (!root.terrainOn && root.api) root.api.shoot(root.world)
+      }
+      onWheel: function(wheel) {
+        if (root.terrainOn && root.api)
+          root.api.zoomInspect(root.world, wheel.angleDelta.y > 0 ? 1.1 : 0.9)
+      }
+    }
+  }
+
+  Column {
+    x: 8
+    y: parent.height - root.bottomBar + 2
+    width: parent.width - 16
+    spacing: 2
+    visible: root.screenName === "play" || root.screenName === "editor" || root.messageLine !== ""
+
+    Row {
+      spacing: 3
+      visible: root.screenName === "play" && !root.terrainOn
+      Repeater {
+        model: 8
+        Rectangle {
+          required property int index
+          width: 14
+          height: 8
+          radius: 2
+          color: (index / 8) < root.aimPower
+                 ? (root.aimPower > 0.82 ? root.tone("meterHot", "white") : root.tone("meterOn", "white"))
+                 : root.tone("meterOff", "black")
+          border.width: 1
+          border.color: root.tone("meterEdge", "white")
+        }
+      }
+      Rectangle {
+        width: 16
+        height: 10
+        radius: 5
+        color: root.tone("wind", "white")
+        rotation: root.windAngle * 180 / Math.PI
+        visible: root.windMph >= 1
+      }
+    }
+
+    Text {
+      width: parent.width
+      text: root.messageLine || root.holeWord || root.statusLine
+      color: root.tone("text", "white")
+      font.family: root.fontFamily
+      font.pixelSize: 12
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+      visible: text !== ""
+    }
+  }
+
+  Column {
+    visible: root.screenName === "editor" && root.allowEditor
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.bottom: parent.bottom
+    anchors.margins: 6
+    spacing: 4
+
+    Row {
+      spacing: 4
+      PlainLine {
+        text: root.courseName
+        placeholderText: "Course name"
+        maximumLength: 32
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        dim: root.tone("textDim", "white")
+        ring: root.tone("focus", "white")
+        fontFamily: root.fontFamily
+        onAccepted: function(value) { if (root.api) root.api.setCourseName(root.world, value) }
+        onRejected: root.forceActiveFocus()
+      }
+      PlainLine {
+        text: root.holeName
+        placeholderText: "Hole name"
+        maximumLength: 42
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        dim: root.tone("textDim", "white")
+        ring: root.tone("focus", "white")
+        fontFamily: root.fontFamily
+        onAccepted: function(value) { if (root.api) root.api.setHoleName(root.world, value) }
+        onRejected: root.forceActiveFocus()
+      }
+      PlainLine {
+        text: root.authorName
+        placeholderText: "Author"
+        maximumLength: 32
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        dim: root.tone("textDim", "white")
+        ring: root.tone("focus", "white")
+        fontFamily: root.fontFamily
+        onAccepted: function(value) { if (root.api) root.api.setAuthor(root.world, value) }
+        onRejected: root.forceActiveFocus()
+      }
+    }
+
+    Flow {
+      width: parent.width
+      spacing: 4
+      Repeater {
+        model: root.api ? root.api.TOOLS : []
+        FocusButton {
+          required property string modelData
+          label: modelData
+          lit: modelData === root.toolName
+          fill: root.tone("panel", "black")
+          ink: root.tone("text", "white")
+          ring: root.tone("focus", "white")
+          fontFamily: root.fontFamily
+          onActivated: if (root.api) root.api.setTool(root.world, modelData)
+        }
+      }
+    }
+
+    Flow {
+      width: parent.width
+      spacing: 4
+      FocusButton { label: "Par -"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api && root.holeObj) root.api.setPar(root.world, root.holeObj.par - 1) }
+      FocusButton { label: "Par +"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api && root.holeObj) root.api.setPar(root.world, root.holeObj.par + 1) }
+      FocusButton { label: "Wider"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.resizeCurrent(root.world, 1, 0) }
+      FocusButton { label: "Narrower"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.resizeCurrent(root.world, -1, 0) }
+      FocusButton { label: "Taller"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.resizeCurrent(root.world, 0, 1) }
+      FocusButton { label: "Shorter"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.resizeCurrent(root.world, 0, -1) }
+      FocusButton { label: "Add hole"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.addHole(root.world) }
+      FocusButton { label: "Duplicate"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.duplicateHole(root.world) }
+      FocusButton { label: "Delete hole"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.deleteHole(root.world) }
+      FocusButton { label: "Playtest"; fill: root.tone("button", "white"); ink: root.tone("buttonText", "black"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.playtest(root.world) }
+      FocusButton { label: "Save"; fill: root.tone("button", "white"); ink: root.tone("buttonText", "black"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.remember(root.world) }
+      FocusButton { label: "Import"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: { if (root.api) root.api.setOverlay(root.world, "import"); root.inboxRefresh() } }
+      FocusButton { label: "Export"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: root.exportRequested() }
+      FocusButton { label: "Undo"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.undoEdit(root.world) }
+      FocusButton { label: "Redo"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.redoEdit(root.world) }
+      FocusButton { label: "Done"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+        onActivated: if (root.api) root.api.leaveEditor(root.world) }
+    }
+  }
+
+  Rectangle {
+    visible: root.screenName === "editor" && !root.allowEditor
+    anchors.centerIn: parent
+    width: Math.min(parent.width - 24, 380)
+    height: editorNote.implicitHeight + 28
+    color: root.tone("panel")
+    border.width: 2
+    border.color: root.tone("panelEdge")
+    Column {
+      id: editorNote
+      anchors.centerIn: parent
+      width: parent.width - 20
+      spacing: 8
+      Text {
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: "The editor is in the window and full screen."
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: 14
+        textFormat: Text.PlainText
+      }
+      FocusButton {
+        label: "Open window"
+        fill: root.tone("button")
+        ink: root.tone("buttonText")
+        ring: root.tone("focus")
+        fontFamily: root.fontFamily
+        onActivated: root.surfaceRequested("window")
+      }
+    }
+  }
+
+  Rectangle {
+    visible: root.showMenu || root.overlayName === "help" || root.overlayName === "card"
+    anchors.fill: parent
+    color: root.tone("panel")
+    border.width: 2
+    border.color: root.tone("panelEdge")
+
+    MouseArea {
+      anchors.fill: parent
+      onPressed: function(mouse) { mouse.accepted = true }
+    }
+
+    Column {
+      anchors.fill: parent
+      anchors.margins: 10
+      spacing: 6
+
+      Text {
+        width: parent.width
+        text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? root.holeWord : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: 16
+        textFormat: Text.PlainText
+      }
+
+      Text {
+        width: parent.width
+        visible: root.overlayName === "import" && root.importLine !== ""
+        text: root.importLine
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: 13
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+      }
+
+      Flickable {
+        width: parent.width
+        height: Math.min(180, parent.height * 0.45)
+        contentHeight: info.implicitHeight
+        clip: true
+        visible: root.overlayName === "help" || root.overlayName === "card"
+        Text {
+          id: info
+          width: parent.width
+          text: root.overlayName === "card" ? root.cardBody : root.helpBody
+          color: root.tone("text", "white")
+          font.family: root.fontFamily
+          font.pixelSize: 13
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+      }
+
+      Flickable {
+        id: menuFlick
+        width: parent.width
+        height: parent.height - y
+        contentHeight: menuCol.height
+        clip: true
+        Column {
+          id: menuCol
+          width: parent.width
+          spacing: 4
+          Repeater {
+            id: menuRep
+            model: root.menuItems
+            FocusButton {
+              required property var modelData
+              required property int index
+              width: Math.min(menuCol.width, Math.max(implicitWidth, 180))
+              label: modelData.label
+              fill: root.tone("button", "white")
+              ink: root.tone("buttonText", "black")
+              ring: root.tone("focus", "white")
+              fontFamily: root.fontFamily
+              onActivated: root.act(modelData.id)
+              KeyNavigation.up: index > 0 ? menuRep.itemAt(index - 1) : null
+              KeyNavigation.down: index + 1 < menuRep.count ? menuRep.itemAt(index + 1) : null
+            }
+          }
+        }
+      }
+    }
+  }
+
+  Component.onCompleted: {
+    helpBody = helpFor("picker", "")
+    if (active) pull()
+  }
+}

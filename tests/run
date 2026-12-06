@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run every OmaPutt suite. Exit non-zero if any suite fails.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT" || exit 1
+ok=0
+n=0
+run() {
+  n=$((n + 1))
+  local name=$1
+  shift
+  echo "== $name =="
+  if "$@"; then
+    ok=$((ok + 1))
+    echo "PASS suite $name"
+  else
+    echo "FAIL suite $name"
+  fi
+}
+run palette node tests/palette.mjs
+run course-parse node tests/course-parse.mjs
+run physics node tests/physics.mjs
+run solvability node tests/solvability.mjs
+run difficulty node tests/difficulty.mjs
+run state python3 -m unittest tests/test_state.py
+run static node tests/static.mjs
+run smoke bash tests/qml-smoke.sh
+echo "Summary: $ok/$n suites passed"
+if [[ "$ok" -ne "$n" ]]; then
+  exit 1
+fi
+exit 0
