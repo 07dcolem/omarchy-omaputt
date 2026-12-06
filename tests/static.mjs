@@ -67,6 +67,10 @@ function walk(dir) {
       fail("privilege tool in " + rel)
     }
     if (ent.name.endsWith(".qml") && widgetRe.test(text)) fail("native text control in " + rel)
+    if (/\bimport\s+QtMultimedia\b/.test(text) && path.basename(full) !== "Sfx.qml")
+      fail("QtMultimedia import in " + rel)
+    if (ent.name.endsWith(".qml") && /\bSfx\s*\{/.test(text))
+      fail("direct Sfx object in " + rel)
   }
 }
 

@@ -113,7 +113,7 @@ BarWidget {
         width: 22
         height: 22
         accent: true
-        palette: root.service ? root.service.colors : null
+        colors: root.service ? root.service.colors : null
         ink: root.ink
       }
       GameView {
@@ -126,6 +126,7 @@ BarWidget {
         world: root.service ? root.service.world : null
         api: root.service ? root.service.api : null
         colors: root.service ? root.service.colors : null
+        soundAvailable: root.service ? root.service.soundAvailable : false
         fontFamily: root.service ? root.service.fontFamily : Commons.Style.fontFamily
         allowEditor: false
         hostName: "panel"

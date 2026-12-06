@@ -16,7 +16,6 @@ Item {
 
   property var fileRoles: ({})
   property var colors: ({})
-  property var palette: ({})
   property int generation: 0
 
   signal fileNeeded()
@@ -56,7 +55,6 @@ Item {
     }
     var derived = PaletteJs.OmaPalette.derive(roles)
     colors = derived
-    palette = derived
     generation += 1
   }
 

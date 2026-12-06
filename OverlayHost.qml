@@ -37,6 +37,7 @@ Item {
       world: root.service ? root.service.world : null
       api: root.service ? root.service.api : null
       colors: root.service ? root.service.colors : null
+      soundAvailable: root.service ? root.service.soundAvailable : false
       fontFamily: root.service ? root.service.fontFamily : "sans-serif"
       allowEditor: true
       hostName: "fullscreen"

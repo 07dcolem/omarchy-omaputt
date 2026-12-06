@@ -1,8 +1,9 @@
 import QtQuick
 import QtMultimedia
 
-// Fixed allowlist. Nothing else is played. The round starts muted; the
-// service simply does not call play() while mute is on.
+// Fixed allowlist. Nothing else is played. Service loads this file through
+// a Loader only when QtMultimedia is installed. This is the only import of
+// that module. The round starts muted; play() is not called while mute is on.
 Item {
   id: root
 

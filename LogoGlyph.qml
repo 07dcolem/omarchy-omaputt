@@ -2,13 +2,13 @@ import QtQuick
 import QtQuick.Shapes
 
 // Flag, pole, cup, and ball from assets/logo.svg, fitted to the ink
-// (not the full 256 tile). One ink color on the bar. accent uses the palette.
+// (not the full 256 tile). One ink color on the bar. accent uses theme colors.
 Item {
   id: root
 
   property color ink: "white"
   property bool accent: false
-  property var palette: null
+  property var colors: null
 
   implicitWidth: 15
   implicitHeight: 15
@@ -18,8 +18,8 @@ Item {
   function py(v) { return (v - 52) / 154 * height }
 
   function part(name) {
-    if (!accent || !palette) return ink
-    var value = palette[name]
+    if (!accent || !colors) return ink
+    var value = colors[name]
     if (typeof value === "string" && value.length > 0) return value
     return ink
   }

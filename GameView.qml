@@ -9,8 +9,8 @@ Item {
 
   property var world: null
   property var api: null
-  property var palette: null
   property var colors: null
+  property bool soundAvailable: false
   property string fontFamily: "sans-serif"
   property bool allowEditor: false
   property bool active: false
@@ -94,7 +94,7 @@ Item {
   }
 
   function tone(key, fallback) {
-    var pal = (palette && palette.void) ? palette : (colors || {})
+    var pal = colors || {}
     var value = pal ? pal[key] : ""
     if (typeof value === "string" && value.length > 0) return value
     return "transparent"
@@ -246,7 +246,7 @@ Item {
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
-      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab reaches the toolbar. Esc leaves the editor."
+      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab reaches the toolbar. Done leaves the editor. Esc closes."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
     return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nHold Space to charge. Enter putts.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P or Esc pauses. ? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
@@ -507,13 +507,24 @@ Item {
     anchors.top: parent.top
     anchors.margins: 6
     spacing: 4
-    FocusButton {
-      label: root.muted ? "Muted" : "Sound"
-      fill: root.tone("panel", "black")
-      ink: root.tone("text", "white")
-      ring: root.tone("focus", "white")
-      fontFamily: root.fontFamily
-      onActivated: if (root.api && root.world) root.api.toggleMute(root.world)
+    Column {
+      spacing: 2
+      FocusButton {
+        label: !root.soundAvailable && !root.muted ? "No sound" : (root.muted ? "Muted" : "Sound")
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        ring: root.tone("focus", "white")
+        fontFamily: root.fontFamily
+        onActivated: if (root.api && root.world) root.api.toggleMute(root.world)
+      }
+      Text {
+        visible: !root.soundAvailable
+        text: "Sound needs qt6-multimedia"
+        color: root.tone("textDim", "white")
+        font.family: root.fontFamily
+        font.pixelSize: 11
+        textFormat: Text.PlainText
+      }
     }
     FocusButton {
       visible: root.screenName === "play"
@@ -662,7 +673,7 @@ Item {
           if (!ctx) return
           ctx.clearRect(0, 0, width, height)
           var tile = root.tile
-          var pal = (root.palette && root.palette.void) ? root.palette : (root.colors || {})
+          var pal = root.colors || {}
           var w = root.world
           if (!w || !pal) return
           var preview = w.preview || []

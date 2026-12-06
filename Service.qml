@@ -54,6 +54,9 @@ Item {
   property int failFlight: -1
   property var themeDone: null
   property bool themePending: false
+  property bool soundAvailable: false
+  property bool soundArmed: false
+  property bool soundGaveUp: false
 
   function jobs() {
     if (!root._jobs) root._jobs = []
@@ -104,11 +107,76 @@ Item {
     inboxNames = out
   }
 
+  function soundImportPaths() {
+    var extra = Quickshell.env("QML2_IMPORT_PATH") || Quickshell.env("QML_IMPORT_PATH") || ""
+    var bits = String(extra).split(":")
+    var paths = []
+    for (var i = 0; i < bits.length; i++) {
+      var base = bits[i]
+      if (!base) continue
+      while (base.length > 1 && base.charAt(base.length - 1) === "/")
+        base = base.substring(0, base.length - 1)
+      if (base.indexOf("\n") >= 0 || base.indexOf("\r") >= 0) continue
+      paths.push(base + "/QtMultimedia/qmldir")
+    }
+    paths.push("/usr/lib/qt6/qml/QtMultimedia/qmldir")
+    paths.push("/usr/lib64/qt6/qml/QtMultimedia/qmldir")
+    return paths
+  }
+
+  // blockAllReads makes text() wait for each new path. A missing module
+  // never loads Sfx.qml, so the shell log stays quiet.
+  function readQmldir(path) {
+    mmProbe.path = path
+    var text = ""
+    try { text = String(mmProbe.text() || "") } catch (err) { text = "" }
+    if (text.length > 8000) text = text.substring(0, 8000)
+    return text
+  }
+
+  function armSound() {
+    if (soundArmed || soundGaveUp || soundAvailable) return
+    var paths = soundImportPaths()
+    var found = false
+    for (var i = 0; i < paths.length; i++) {
+      if (readQmldir(paths[i]).indexOf("module QtMultimedia") !== -1) {
+        found = true
+        break
+      }
+    }
+    mmProbe.path = ""
+    if (!found) {
+      soundGaveUp = true
+      soundAvailable = false
+      return
+    }
+    soundArmed = true
+    sfxLoad.setSource(Qt.resolvedUrl("Sfx.qml"))
+  }
+
+  function noteSoundStatus() {
+    if (soundGaveUp && !soundAvailable) return
+    if (sfxLoad.status === Loader.Ready) {
+      soundAvailable = sfxLoad.item !== null
+      if (!soundAvailable) soundGaveUp = true
+      return
+    }
+    if (sfxLoad.status === Loader.Error) {
+      soundGaveUp = true
+      soundAvailable = false
+      sfxLoad.source = ""
+    }
+  }
+
   function drainSfx() {
     if (!world || !world.sfx || !world.sfx.length) return
     var names = world.sfx.splice(0, 8)
-    if (world.settings && world.settings.muted) return
-    for (var i = 0; i < names.length; i++) sfx.play(names[i])
+    if (!soundAvailable || (world.settings && world.settings.muted)) return
+    var player = sfxLoad.item
+    if (!player || !player.play) return
+    for (var i = 0; i < names.length; i++) {
+      try { player.play(names[i]) } catch (err) {}
+    }
   }
 
   function applyEditorFlag() {
@@ -582,7 +650,19 @@ Item {
       theme.applyFile(JSON.stringify(extra || {}))
     })
   }
-  Sfx { id: sfx }
+  FileView {
+    id: mmProbe
+    printErrors: false
+    blockAllReads: true
+    preload: false
+    watchChanges: false
+  }
+
+  Loader {
+    id: sfxLoad
+    asynchronous: false
+    onStatusChanged: root.noteSoundStatus()
+  }
 
   Timer {
     interval: 32
@@ -635,6 +715,7 @@ Item {
       world: root.world
       api: root.api
       colors: root.colors
+      soundAvailable: root.soundAvailable
       fontFamily: root.fontFamily
       allowEditor: true
       hostName: "window"
@@ -651,6 +732,7 @@ Item {
 
   Component.onCompleted: {
     boot()
+    armSound()
     readTheme(function(extra) {
       theme.applyFile(JSON.stringify(extra || {}))
     })

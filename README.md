@@ -32,6 +32,8 @@ Removal leaves `~/.local/state/omarchy/omaputt/` on disk (scores, settings, cust
 
 Omarchy 4.6.0
 
+Sound needs the `qt6-multimedia` package, which a stock Omarchy 4.6 install does not include. Without it the game runs silent.
+
 Last tested: (filled in after sandbox test)
 
 ## Usage
