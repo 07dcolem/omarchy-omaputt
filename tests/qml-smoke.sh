@@ -33,6 +33,7 @@ run_one() {
 
 run_one smoke qml6 "$ROOT/tests/qml/Smoke.qml" -- "$GV"
 run_one play qml6 "$ROOT/tests/qml/PlayHole.qml" -- "$GV"
+run_one menu-stress qml6 "$ROOT/tests/qml/MenuStress.qml" -- "$GV"
 run_one zoom qml6 "$ROOT/tests/qml/Zoom.qml" -- "$GV"
 run_one menus qml6 "$ROOT/tests/qml/Menus.qml" -- "$GV"
 run_one picker qml6 "$ROOT/tests/qml/Picker.qml" -- "$GV"

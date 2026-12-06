@@ -64,6 +64,7 @@ var OmaSession = (function () {
         messageT: 0,
         holeWord: "",
         holeShown: false,
+        finished: false,
         returnToEditor: false,
         particles: [],
         trauma: 0,
@@ -841,6 +842,7 @@ var OmaSession = (function () {
       w.rollSteps = 0
       w.acc = 0
       w.holeShown = false
+      w.finished = false
       w.holeWord = ""
       w.message = ""
       w.messageT = 0
@@ -1023,6 +1025,7 @@ var OmaSession = (function () {
           bump(w)
         }
       }
+      if (restOverlay(w)) bump(w)
       if (w.screen === "play" && hole && w.sim.phase === "aim" && w.aim.active && !w.terrain && !w.overlay && w.aim.power > 0.03) {
         var prev = E.affectsPhysics(w.weather)
           ? E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind, w.weather, w.simTime || 0)
@@ -1204,6 +1207,7 @@ var OmaSession = (function () {
           raiseCheer(w, "New best")
         }
         w.best[course.id] = row
+        w.finished = true
         w.overlay = "card"
         w.transition = null
         bump(w)
@@ -1271,20 +1275,42 @@ var OmaSession = (function () {
       w.inspect.zoom = clamp(w.inspect.zoom * factor, 0.6, 3)
     }
 
+    // A sunk ball with no menu is a dead course: the ball is not in aim, so
+    // Putt, drag, and aim all refuse, and nothing on screen says why. A sunk
+    // hole always rests on a menu. A finished course rests on the main menu
+    // (Retry hole, Course picker, Records); any other sunk hole rests on the
+    // hole card (Next hole, Retry, Scorecard, Course picker). Every path that
+    // clears the overlay lands back here, and tick re-checks it.
+    function restingName(w) {
+      return w.finished ? "pause" : "hole"
+    }
+
+    function restOverlay(w) {
+      if (w.overlay || w.transition) return false
+      if (w.screen !== "play" || !w.sim || w.sim.phase !== "sunk" || !w.holeShown) return false
+      w.overlay = restingName(w)
+      return true
+    }
+
     function setOverlay(w, name) {
       w.overlay = name || ""
+      restOverlay(w)
       bump(w)
     }
 
     function closeOverlay(w) {
       if (!w.overlay) return false
+      // The resting menu is not dismissed. Its own rows are the ways out.
+      if (w.overlay === restingName(w) && w.screen === "play" && w.sim && w.sim.phase === "sunk" && w.holeShown) return false
       w.overlay = ""
+      restOverlay(w)
       bump(w)
       return true
     }
 
     function quitRound(w) {
       w.practice = false
+      w.finished = false
       w.overlay = ""
       w.screen = w.returnToEditor ? "editor" : "picker"
       w.returnToEditor = false

@@ -253,10 +253,19 @@ Item {
   }
   readonly property bool showMenu: menuItems.length > 0
 
-  onActiveChanged: if (active) {
-    pull()
-    canvas.requestPaint()
-    armFocus(false)
+  onActiveChanged: {
+    if (active) {
+      pull()
+      canvas.requestPaint()
+      armFocus(false)
+    } else {
+      // The pull timer stops with the surface. A pop cut off here must not
+      // keep the blocker up for the next open, so it snaps to its end state.
+      menuPopOn = false
+      menuClosing = false
+      menuScale = 1
+      menuOpacity = 1
+    }
   }
 
   // The surface can become visible before the window is the active one.
@@ -1123,6 +1132,8 @@ Item {
       ]
       if (practiceOn) scroll.push({ id: "leave-practice", label: "Leave practice" })
       scroll.push({ id: "close", label: "Close" })
+      // A finished course rests on this menu. There is no hole left to resume.
+      if (world.finished && world.sim && world.sim.phase === "sunk") scroll.shift()
     } else if (overlayName === "hole") {
       if (practiceOn) {
         scroll = [
@@ -2904,6 +2915,7 @@ Item {
 
   Item {
     id: menuLayer
+    objectName: "menuLayer"
     visible: root.showMenu || root.menuClosing
     anchors.fill: parent
 
