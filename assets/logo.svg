@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="OmaPutt logo"><title>OmaPutt</title>
+<rect x="2" y="2" width="252" height="252" rx="58" fill="#11141b" stroke="#2a303c" stroke-width="4"/>
+<ellipse cx="128" cy="190" rx="62" ry="16" fill="none" stroke="#34d399" stroke-width="12"/>
+  <path d="M112 186 V58" stroke="#34d399" stroke-width="12" stroke-linecap="round"/>
+  <path d="M118 58 L178 82 L118 106 Z" fill="#34d399" stroke="#34d399" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="162" cy="146" r="13" fill="#e8ebf1"/>
+</svg>
