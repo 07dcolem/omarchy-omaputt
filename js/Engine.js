@@ -14,16 +14,17 @@ var OmaEngine = (function () {
   var STEP = 1 / 90
   var MAX_SHOT_STEPS = 1080
   // Weather is a hole roll, not a change to the clear step. Rain and storm
-  // scale every surface friction by RAIN_FRIC. 1.08 is enough to shorten a
-  // roll and still lets the built-in solver finish every hole. Storm gusts
-  // around the seeded mph. Gusty raises that base, then uses the same gust.
-  // Fog and penguins do not enter the weather step.
-  var RAIN_FRIC = 1.08
-  var GUST_FRAC = 0.18
+  // scale every surface friction by RAIN_FRIC. 1.04 shortens a roll and still
+  // lets the built-in solver finish every hole. Storm gusts within ±10% of
+  // the seeded mph. Gusty raises that base with GUSTY_SCALE and GUSTY_ADD,
+  // still capped by MPH_CAP, then uses the same gust. Fog and penguins do
+  // not enter the weather step.
+  var RAIN_FRIC = 1.04
+  var GUST_FRAC = 0.10
   var GUST_RATE = 1.7
   var MPH_CAP = 14
-  var GUSTY_SCALE = 1.15
-  var GUSTY_ADD = 1
+  var GUSTY_SCALE = 1.05
+  var GUSTY_ADD = 0.5
   var BAD_RATE = 1 / 14
   var PENGUIN_RATE = 1 / 50
   var BAD_KINDS = ["rain", "storm", "gusty", "fog"]

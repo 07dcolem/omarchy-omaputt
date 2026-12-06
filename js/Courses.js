@@ -1,5 +1,5 @@
 // Read-only built-in courses. Custom courses are stored separately.
-// Hyprlinks is the ported nine-hole layout. The other two are original.
+// Hyprlinks is the first built-in course. The other two are The Tiling Links and Dotfile Dunes.
 .pragma library
 var COURSE_NAME_HYPRLINKS = "Hyprlinks"
 var OmaCourses = (function () {

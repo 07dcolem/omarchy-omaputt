@@ -23,6 +23,12 @@ run_one() {
       fail=1
       return
     fi
+    if grep -q "Cannot set activeFocusOnTab" "$log"; then
+      echo "FAIL $name set activeFocusOnTab on the focused item"
+      cat "$log"
+      fail=1
+      return
+    fi
     echo "PASS $name"
   else
     echo "FAIL $name"

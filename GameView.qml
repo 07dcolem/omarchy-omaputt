@@ -1117,7 +1117,14 @@ Item {
     zoomWindY = corners[best][1]
   }
 
+  function releaseMenuRowFocus() {
+    var held = controlFocused()
+    if (held && held.objectName === "focus" && typeof held.menuPos === "number" && held.menuPos >= 0)
+      forceActiveFocus()
+  }
+
   function rebuildMenu() {
+    releaseMenuRowFocus()
     var keep = menuIndex
     var prevIds = ""
     var oldItems = menuItems || []
@@ -1326,6 +1333,7 @@ Item {
       return
     }
     if (hadMenu && !willMenu) {
+      forceActiveFocus()
       heldScroll = (menuScroll || []).slice()
       heldPin = (menuPin || []).slice()
       heldOverlay = prevOverlay
@@ -1341,7 +1349,6 @@ Item {
       menuPopDir = "out"
       menuPopElapsed = 0
       started = true
-      forceActiveFocus()
     } else if (willMenu && (!hadMenu || menuChanged)) {
       menuClosing = false
       menuPopOn = true
@@ -2862,7 +2869,6 @@ Item {
       }
       FocusButton {
         visible: root.hostName !== "panel"
-        activeFocusOnTab: root.hostName !== "panel"
         label: "Zoom"
         lit: root.playZoomOn
         fill: root.playZoomOn ? root.tone("button") : root.tone("panel")
@@ -3397,6 +3403,7 @@ Item {
           fontPixelSize: Math.max(14, Math.min(18, root.hudText))
           onMoveRequested: function(dir) { root.focusMenuStep(dir) }
           onActivated: if (!root.menuClosing) root.act(modelData.id)
+          Component.onDestruction: if (activeFocus) root.forceActiveFocus()
         }
       }
 
@@ -3431,6 +3438,7 @@ Item {
             fontPixelSize: Math.max(14, Math.min(18, root.hudText))
             onMoveRequested: function(dir) { root.focusMenuStep(dir) }
             onActivated: if (!root.menuClosing) root.act(modelData.id)
+            Component.onDestruction: if (activeFocus) root.forceActiveFocus()
           }
         }
       }

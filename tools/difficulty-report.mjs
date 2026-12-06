@@ -58,7 +58,7 @@ export function toMarkdown(report) {
   const lines = [
     "# Difficulty",
     "",
-    "Hyprlinks layouts were not changed. The Tiling Links and Dotfile Dunes are original courses.",
+    "Hyprlinks is the first built-in course. The Tiling Links and Dotfile Dunes are the other two.",
     "",
     "Best strokes is the max of a calm solve and a seeded-wind solve. Hole-in-one, green, and hazard percentages are " + report.samples + " seeded tee shots.",
     "",

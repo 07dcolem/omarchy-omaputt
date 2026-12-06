@@ -119,13 +119,21 @@ def subdir(parent, name):
     return fd
 
 
+def _lock_matches(st, st_path):
+    mode = stat.S_IMODE(st.st_mode)
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
+            and mode == 0o600 and st.st_ino == st_path.st_ino and st.st_dev == st_path.st_dev)
+
+
 def open_lock(dirfd):
-    """flock a 0600 regular lock we own. Never chmod an existing inode."""
+    """flock a 0600 regular lock we own. Never chmod or unlink the lock inode."""
     name = ".lock"
     fd = None
     try:
         fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dirfd)
     except FileExistsError:
+        fd = None
+    if fd is None:
         try:
             st_path = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
         except OSError as exc:
@@ -134,17 +142,16 @@ def open_lock(dirfd):
             fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
         except OSError as exc:
             raise PermissionError("lock refused") from exc
-        st = os.fstat(fd)
-        mode = st.st_mode & 0o777
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1
-                or mode != 0o600 or st.st_ino != st_path.st_ino):
-            os.close(fd)
-            raise PermissionError("lock refused")
     else:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o777) != 0o600:
+        try:
+            st_path = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+        except OSError as exc:
             os.close(fd)
-            raise PermissionError("lock refused")
+            raise PermissionError("lock refused") from exc
+    st = os.fstat(fd)
+    if not _lock_matches(st, st_path):
+        os.close(fd)
+        raise PermissionError("lock refused")
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd
 
@@ -809,7 +816,8 @@ def _timed_out(rc):
     return rc in (124, 137) or rc < 0
 
 
-def op_paste(wl_paste="/usr/bin/wl-paste"):
+def op_paste():
+    wl_paste = "/usr/bin/wl-paste"
     rc, listing = supervise([wl_paste, "-l"], 8192, 2, "1")
     if rc != 0 or len(listing) > 8192:
         sys.stderr.write("TIMEOUT\n" if _timed_out(rc) else "REFUSED\n")
@@ -1639,7 +1647,7 @@ def _cache_bin_ok(path):
     return os.path.isfile(path)
 
 
-def refresh_icon_cache(root, had_index=False, runner=None):
+def refresh_icon_cache(root, had_index=False):
     """Best-effort gtk-update-icon-cache. Never raises and never changes the toggle result."""
     try:
         if not had_index and not hicolor_has_index(root):
@@ -1650,8 +1658,7 @@ def refresh_icon_cache(root, had_index=False, runner=None):
         directory = os.path.join(_root_abs(root), ".local", "share", "icons", "hicolor")
         if os.path.islink(directory) or not os.path.isdir(directory):
             return
-        run = runner or subprocess.run
-        run(
+        subprocess.run(
             [binary, "-q", "-t", directory],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

@@ -279,6 +279,27 @@ class StateTests(unittest.TestCase):
         self.assertEqual(mode_of(lock), 0o644)
         self.assertFalse((self.leaf / "settings.json").exists())
 
+    def test_hardlinked_lock_refused(self):
+        dfd = STATE.plugin_dir(str(self.home))
+        try:
+            fd = STATE.open_lock(dfd)
+            os.close(fd)
+        finally:
+            os.close(dfd)
+        lock = self.leaf / ".lock"
+        alias = self.leaf / ".lock-alias"
+        os.link(lock, alias)
+        self.assertEqual(lock.stat().st_nlink, 2)
+        dfd = STATE.plugin_dir(str(self.home))
+        try:
+            with self.assertRaises(PermissionError):
+                STATE.open_lock(dfd)
+        finally:
+            os.close(dfd)
+        self.assertTrue(alias.is_file())
+        self.assertEqual(lock.stat().st_nlink, 2)
+        self.assertEqual(mode_of(lock), 0o600)
+
     def test_paste_timeout_kills_child(self):
         script = self.home / "omaputt-wl-paste-sleeper"
         child_pid = self.home / "child.pid"
@@ -307,9 +328,17 @@ class StateTests(unittest.TestCase):
         previous = signal.signal(signal.SIGALRM, _alarm)
         signal.alarm(8)
         started = time.monotonic()
+        real_popen = STATE.subprocess.Popen
+
+        def popen(cmd, *args, **kwargs):
+            argv = [str(script) if part == "/usr/bin/wl-paste" else part for part in cmd]
+            return real_popen(argv, *args, **kwargs)
+
+        STATE.subprocess.Popen = popen
         try:
-            rc = STATE.op_paste(wl_paste=str(script))
+            rc = STATE.op_paste()
         finally:
+            STATE.subprocess.Popen = real_popen
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
             sys.stderr = old_err
@@ -614,33 +643,38 @@ class LauncherTests(unittest.TestCase):
             calls.append(list(argv))
 
         # had an index, but the directory is gone: do not launch.
-        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
-        self.assertEqual(calls, [])
-        hicolor = self.home / ".local/share/icons/hicolor"
-        hicolor.mkdir(parents=True)
-        (hicolor / "index.theme").write_text("index")
-        old = STATE._cache_bin_ok
-        STATE._cache_bin_ok = lambda path: False
+        old_run = STATE.subprocess.run
+        STATE.subprocess.run = fake_run
         try:
-            STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
-        finally:
-            STATE._cache_bin_ok = old
-        self.assertEqual(calls, [])
-        icons = self.home / ".local/share/icons"
-        moved = self.home / "moved-hicolor"
-        hicolor.rename(moved)
-        (icons / "hicolor").symlink_to(moved)
-        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
-        self.assertEqual(calls, [])
-        (icons / "hicolor").unlink()
-        moved.rename(hicolor)
-        if not os.path.isfile("/usr/bin/gtk-update-icon-cache"):
+            STATE.refresh_icon_cache(str(self.home), True)
             self.assertEqual(calls, [])
-            return
-        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "/usr/bin/gtk-update-icon-cache")
-        self.assertEqual(calls[0][1:], ["-q", "-t", str(hicolor)])
+            hicolor = self.home / ".local/share/icons/hicolor"
+            hicolor.mkdir(parents=True)
+            (hicolor / "index.theme").write_text("index")
+            old = STATE._cache_bin_ok
+            STATE._cache_bin_ok = lambda path: False
+            try:
+                STATE.refresh_icon_cache(str(self.home), True)
+            finally:
+                STATE._cache_bin_ok = old
+            self.assertEqual(calls, [])
+            icons = self.home / ".local/share/icons"
+            moved = self.home / "moved-hicolor"
+            hicolor.rename(moved)
+            (icons / "hicolor").symlink_to(moved)
+            STATE.refresh_icon_cache(str(self.home), True)
+            self.assertEqual(calls, [])
+            (icons / "hicolor").unlink()
+            moved.rename(hicolor)
+            if not os.path.isfile("/usr/bin/gtk-update-icon-cache"):
+                self.assertEqual(calls, [])
+                return
+            STATE.refresh_icon_cache(str(self.home), True)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "/usr/bin/gtk-update-icon-cache")
+            self.assertEqual(calls[0][1:], ["-q", "-t", str(hicolor)])
+        finally:
+            STATE.subprocess.run = old_run
 
     def test_icon_cache_failure_does_not_block_toggle(self):
         hicolor = self.home / ".local/share/icons/hicolor"

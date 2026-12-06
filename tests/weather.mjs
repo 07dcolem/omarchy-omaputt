@@ -20,8 +20,10 @@ function fail(msg) {
 
 if (Math.abs(E.BAD_RATE - 1 / 14) > 1e-12) fail("BAD_RATE " + E.BAD_RATE)
 if (Math.abs(E.PENGUIN_RATE - 1 / 50) > 1e-12) fail("PENGUIN_RATE " + E.PENGUIN_RATE)
-if (E.RAIN_FRIC !== 1.08) fail("RAIN_FRIC " + E.RAIN_FRIC)
-if (!(E.GUST_FRAC > 0 && E.GUST_FRAC < 0.45)) fail("GUST_FRAC " + E.GUST_FRAC)
+if (E.RAIN_FRIC !== 1.04) fail("RAIN_FRIC " + E.RAIN_FRIC)
+if (E.GUST_FRAC !== 0.10) fail("GUST_FRAC " + E.GUST_FRAC)
+if (E.GUSTY_SCALE !== 1.05) fail("GUSTY_SCALE " + E.GUSTY_SCALE)
+if (E.GUSTY_ADD !== 0.5) fail("GUSTY_ADD " + E.GUSTY_ADD)
 if (!(E.MPH_CAP >= 12 && E.MPH_CAP <= 18)) fail("MPH_CAP " + E.MPH_CAP)
 
 const N = 50000
@@ -79,7 +81,7 @@ function pathLen(shot) {
 const rainShot = E.playShot(hole, hole.tee.x, hole.tee.y, angle, power, wind, E.STEP, { type: "rain", phase: 0.4, seed: 3 }, 0)
 if (!clearShot.result || !clearShot.result.rest || !rainShot.result || !rainShot.result.rest)
   fail("rain compare did not rest")
-else if (!(pathLen(rainShot) < pathLen(clearShot) - 0.02))
+else if (!(pathLen(rainShot) < pathLen(clearShot) - 0.01))
   fail("rain path " + pathLen(rainShot) + " vs clear " + pathLen(clearShot))
 else if (!(rainShot.pts.length < clearShot.pts.length))
   fail("rain steps " + rainShot.pts.length + " vs " + clearShot.pts.length)

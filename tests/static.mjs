@@ -56,7 +56,7 @@ function walk(dir) {
       continue
     }
     if (text.indexOf("\0") !== -1) continue
-    if (ent.name !== "CHANGELOG.md" && text.indexOf(needle.zep) !== -1) fail(needle.zep + " in " + full)
+    if (text.indexOf(needle.zep) !== -1) fail(needle.zep + " in " + full)
     if (text.indexOf(needle.gfonts) !== -1 || text.indexOf(needle.gstatic) !== -1) fail("web font host in " + full)
     const rel = path.relative(root, full)
     const underCode = rel.startsWith("js" + path.sep) || rel.startsWith("helpers" + path.sep) || rel.startsWith("qml" + path.sep) || codeExt.has(path.extname(ent.name))
