@@ -57,10 +57,33 @@ Item {
   property bool soundAvailable: false
   property bool soundArmed: false
   property bool soundGaveUp: false
+  // Real properties. QML objects reject ad-hoc fields, and jobs() used to throw.
+  property var jobQueue: []
+  property var panelClaims: []
+  property var overlayClaims: []
 
   function jobs() {
-    if (!root._jobs) root._jobs = []
-    return root._jobs
+    return root.jobQueue
+  }
+
+  function listOf(value) {
+    var out = []
+    var src = value || []
+    for (var i = 0; i < src.length; i++) out.push(src[i])
+    return out
+  }
+
+  function hasClaim(list, item) {
+    var rows = list || []
+    for (var i = 0; i < rows.length; i++) if (rows[i] === item) return true
+    return false
+  }
+
+  function dropClaim(list, item) {
+    var rows = list || []
+    var out = []
+    for (var i = 0; i < rows.length; i++) if (rows[i] !== item) out.push(rows[i])
+    return out
   }
 
   function helperPath() {
@@ -70,15 +93,37 @@ Item {
     return url
   }
 
+  function releaseClaim(kind, item) {
+    if (kind === "panel") {
+      if (panelOwner === item) panelOwner = null
+      panelClaims = dropClaim(panelClaims, item)
+    } else if (kind === "overlay") {
+      if (overlayOwner === item) overlayOwner = null
+      overlayClaims = dropClaim(overlayClaims, item)
+    }
+  }
+
+  function releasePanel(item) { releaseClaim("panel", item) }
+  function releaseOverlay(item) { releaseClaim("overlay", item) }
+
+  // QML items do not expose QObject.destroyed. The bar and the overlay call
+  // release on their own destruction. A host that does expose the signal is
+  // hooked here as well.
+  function watchGone(item, kind) {
+    var sig = item && item.destroyed
+    if (!sig || !sig.connect) return
+    sig.connect(function() { root.releaseClaim(kind, item) })
+  }
+
   function claimPanel(barItem) {
     if (!barItem) return false
     if (panelOwner && panelOwner !== barItem) return false
     panelOwner = barItem
-    if (!barItem._omaputtClaimed) {
-      barItem._omaputtClaimed = true
-      barItem.destroyed.connect(function() {
-        if (root.panelOwner === barItem) root.panelOwner = null
-      })
+    if (!hasClaim(panelClaims, barItem)) {
+      var next = listOf(panelClaims)
+      next.push(barItem)
+      panelClaims = next
+      watchGone(barItem, "panel")
     }
     return true
   }
@@ -87,11 +132,11 @@ Item {
     if (!item) return false
     if (overlayOwner && overlayOwner !== item) return false
     overlayOwner = item
-    if (!item._omaputtOverlay) {
-      item._omaputtOverlay = true
-      item.destroyed.connect(function() {
-        if (root.overlayOwner === item) root.overlayOwner = null
-      })
+    if (!hasClaim(overlayClaims, item)) {
+      var next = listOf(overlayClaims)
+      next.push(item)
+      overlayClaims = next
+      watchGone(item, "overlay")
     }
     return true
   }
@@ -245,13 +290,20 @@ Item {
         && op !== "read-inbox" && op !== "write-export" && op !== "read-theme"
         && op !== "paste" && op !== "copy"
         && op !== "launcher-on" && op !== "launcher-off" && op !== "launcher-remove") return
-    jobs().push(job)
+    var queued = listOf(jobQueue)
+    queued.push(job)
+    jobQueue = queued
     pump()
   }
 
   function pump() {
-    if (busy || jobs().length === 0) return
-    var job = jobs().shift()
+    if (busy) return
+    var queued = listOf(jobQueue)
+    if (queued.length === 0) return
+    var job = queued[0]
+    var rest = []
+    for (var i = 1; i < queued.length; i++) rest.push(queued[i])
+    jobQueue = rest
     busy = true
     jobKind = job.kind || job.op
     jobArg = job.arg ? String(job.arg) : ""

@@ -48,6 +48,7 @@ BarWidget {
 
   onBarChanged: refresh()
   Component.onCompleted: refresh()
+  Component.onDestruction: if (service && service.releasePanel) service.releasePanel(root)
 
   Timer {
     interval: 400
@@ -155,7 +156,7 @@ BarWidget {
     open: root.menuOpen
     focusTarget: windowChoice
     contentWidth: 220
-    contentHeight: 88
+    contentHeight: 108
 
     Column {
       width: parent.width
@@ -164,8 +165,9 @@ BarWidget {
         id: windowChoice
         width: parent.width
         label: "Window"
-        fill: root.tone("button", "white")
-        ink: root.tone("buttonText", "black")
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        edge: root.tone("panelEdge", "white")
         ring: root.tone("focus", "white")
         fontFamily: root.service ? root.service.fontFamily : Commons.Style.fontFamily
         KeyNavigation.down: fullChoice
@@ -178,8 +180,9 @@ BarWidget {
         id: fullChoice
         width: parent.width
         label: "Full screen"
-        fill: root.tone("button", "white")
-        ink: root.tone("buttonText", "black")
+        fill: root.tone("panel", "black")
+        ink: root.tone("text", "white")
+        edge: root.tone("panelEdge", "white")
         ring: root.tone("focus", "white")
         fontFamily: root.service ? root.service.fontFamily : Commons.Style.fontFamily
         KeyNavigation.up: windowChoice

@@ -192,8 +192,12 @@ var OmaPalette = (function () {
     P.flag = flagE.c
     P.pole = mix(P.turf, fg, 0.8)
     var aimBase = chromatic(r.accent) ? r.accent : fg
-    var aimE = ensure(aimBase, [P.turf, P.turfAlt, P.fairway, P.rough, bg], 3.0)
+    // Greens and the page can share one ink. Sand, water, and walls sit on
+    // both sides of that lightness, so the painter draws aimHalo behind the
+    // dots and one of the two reads on every ground.
+    var aimE = ensure(aimBase, [P.turf, P.turfAlt, P.fairway, P.fairwayAlt, P.rough, bg], 3.0)
     P.aim = aimE.c
+    P.aimHalo = ensure(relLum(P.aim) > 0.4 ? "#000000" : "#ffffff", [P.aim], 3.0).c
     P.meterOff = mix(bg, fg, 0.14)
     P.meterOn = P.aim
     P.meterHot = P.flag
@@ -219,7 +223,8 @@ var OmaPalette = (function () {
     P.report = [
       row("ball / ground", P.ball, ground, 3),
       row("ring / ball", P.ballRing, [P.ball], 4.5),
-      row("aim / ground", P.aim, [P.turf, P.turfAlt, P.fairway, P.rough], 3),
+      row("aim / ground", P.aim, [P.turf, P.turfAlt, P.fairway, P.fairwayAlt, P.rough], 3),
+      row("aim halo / aim", P.aimHalo, [P.aim], 3),
       row("flag / turf", P.flag, [P.turf, P.turfAlt, P.rough], 3),
       row("cup / turf", P.cup, [P.turf, P.fairway], 3),
       row("wall / bg", P.wall, [bg], 3),

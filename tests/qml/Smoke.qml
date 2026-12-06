@@ -75,6 +75,15 @@ Window {
         obj.forceActiveFocus()
         var before = world.sim.strokes
         obj.handleKey({
+            key: Qt.Key_Space,
+            modifiers: 0,
+            text: "",
+            isAutoRepeat: false,
+            accepted: false
+        })
+        obj.pull()
+        api.setCharging(world, false)
+        obj.handleKey({
             key: Qt.Key_Return,
             modifiers: 0,
             text: "",

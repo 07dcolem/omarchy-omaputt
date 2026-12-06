@@ -78,8 +78,24 @@ Item {
   property string paintKey: ""
   property bool ornamentMill: false
 
-  readonly property int topBar: 58
-  readonly property int bottomBar: (screenName === "editor" && allowEditor) ? 168 : 28
+  // fitTile ignores the bars, so the type size does not loop through them.
+  readonly property real fitTile: {
+    if (cols < 1 || rows < 1 || width < 1 || height < 1) return 8
+    return Math.max(4, Math.floor(Math.min(width / cols, height / rows)))
+  }
+  readonly property int hudText: Math.max(hostName === "panel" ? 14 : 16, Math.min(32, Math.round(fitTile * 0.46)))
+  readonly property int meterH: hostName === "panel" ? 8 : Math.max(14, Math.min(22, Math.round(fitTile * 0.32)))
+  readonly property int topBar: {
+    if (screenName === "play") return Math.max(hostName === "panel" ? 40 : 52, hudText + 22)
+    if (screenName === "editor") return 36
+    return 8
+  }
+  readonly property int bottomBar: {
+    if (screenName === "editor" && allowEditor) return 220
+    if (screenName === "play")
+      return meterH + (hostName === "panel" ? 52 : 64) + Math.max(16, Math.round(hudText * 0.7))
+    return 28
+  }
   readonly property real tile: {
     if (cols < 1 || rows < 1) return 8
     var hud = topBar + bottomBar
@@ -100,6 +116,62 @@ Item {
     var value = pal ? pal[key] : ""
     if (typeof value === "string" && value.length > 0) return value
     return "transparent"
+  }
+
+  // Dotted aim line. Length is power. The halo is drawn first so the mark
+  // still reads on sand, water, and walls.
+  function paintAim(ctx, tile, w) {
+    if (!ctx || !w || root.screenName !== "play" || root.terrainOn) return
+    if (w.overlay || !w.sim || w.sim.phase !== "aim" || !w.aim) return
+    var power = w.aim.power || 0
+    if (!w.aim.active || power <= 0.03) return
+    var ink = tone("aim")
+    var halo = tone("aimHalo")
+    if (!ink || ink === "transparent") return
+    var ang = w.aim.angle
+    var dx = Math.cos(ang)
+    var dy = Math.sin(ang)
+    var bx = w.sim.ball.x * tile
+    var by = w.sim.ball.y * tile
+    var dot = Math.max(3, tile * 0.16)
+    var len = Math.max(dot * 3, power * tile * 5.2)
+    var wing = Math.max(dot * 1.8, 8)
+    var gap = dot * 1.45
+    var start = Math.max(dot, tile * 0.24)
+    var travel = start
+    var haloR = dot / 2 + Math.max(2, tile * 0.06)
+    while (travel < len - wing * 0.35) {
+      var cx = bx + dx * travel
+      var cy = by + dy * travel
+      if (halo && halo !== "transparent") {
+        ctx.fillStyle = halo
+        ctx.beginPath()
+        ctx.arc(cx, cy, haloR, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.fillStyle = ink
+      ctx.beginPath()
+      ctx.arc(cx, cy, dot / 2, 0, Math.PI * 2)
+      ctx.fill()
+      travel += gap
+    }
+    var px = -dy
+    var py = dx
+    function tip(scale, color) {
+      var reach = len + wing * 0.08 * scale
+      var ax = bx + dx * reach
+      var ay = by + dy * reach
+      var back = wing * scale
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.moveTo(ax, ay)
+      ctx.lineTo(ax - dx * back + px * back * 0.55, ay - dy * back + py * back * 0.55)
+      ctx.lineTo(ax - dx * back - px * back * 0.55, ay - dy * back - py * back * 0.55)
+      ctx.closePath()
+      ctx.fill()
+    }
+    if (halo && halo !== "transparent") tip(1.35, halo)
+    tip(1, ink)
   }
 
   function rebuildMenu() {
@@ -231,6 +303,8 @@ Item {
       if (flagMark) flagMark.requestPaint()
     }
     if (fx) fx.requestPaint()
+    if (hudFlag) hudFlag.requestPaint()
+    if (windMark) windMark.requestPaint()
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
     sig += launcherOn ? "/launcher" : "/no-launcher"
     if (screenName === "picker" && api.courseList)
@@ -260,7 +334,7 @@ Item {
       return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab reaches the toolbar. Done leaves the editor. Esc closes."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nHold Space to charge. Enter putts.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P or Esc pauses. ? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P or Esc pauses. ? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
@@ -362,7 +436,8 @@ Item {
     var held = controlFocused()
     var arrows = event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
     var wasd = event.key === Qt.Key_A || event.key === Qt.Key_D || event.key === Qt.Key_W || event.key === Qt.Key_S
-    if (held && held.objectName === "focus" && (arrows || wasd)) {
+    var playing = screenName === "play" && !overlayName && !terrainOn
+    if (!playing && held && held.objectName === "focus" && (arrows || wasd)) {
       var dir = (event.key === Qt.Key_Left || event.key === Qt.Key_Up || event.key === Qt.Key_A || event.key === Qt.Key_W) ? -1 : 1
       moveFocus(dir)
       event.accepted = true
@@ -489,72 +564,140 @@ Item {
 
   Text {
     id: title
+    visible: root.screenName === "editor"
     x: 8
-    y: 4
+    y: 6
     width: parent.width - 16
-    text: root.screenName === "picker" ? "OmaPutt" : (root.courseName + "   " + root.holeNumber + "/" + root.holeCount + "  " + root.holeName)
-    color: root.tone("text", "white")
+    text: root.courseName + "   " + root.holeNumber + "/" + root.holeCount + "  " + root.holeName
+    color: root.tone("text")
     font.family: root.fontFamily
-    font.pixelSize: 14
+    font.pixelSize: Math.max(14, Math.min(18, root.hudText))
     elide: Text.ElideRight
     textFormat: Text.PlainText
   }
 
-  Text {
-    x: 8
-    y: 24
-    width: parent.width * 0.62
-    text: root.screenName === "play"
-          ? ("Par " + root.par + "   " + root.strokes + "   " + root.roundRel + "   " + root.lieLabel + "   " + root.windLabel)
-          : root.statusLine
-    color: root.tone("textDim", "white")
-    font.family: root.fontFamily
-    font.pixelSize: 12
-    elide: Text.ElideRight
-    textFormat: Text.PlainText
-  }
-
-  Row {
+  Item {
+    id: hud
+    visible: root.screenName === "play"
+    anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    anchors.margins: 6
-    spacing: 4
-    Column {
-      spacing: 2
-      FocusButton {
-        label: !root.soundAvailable && !root.muted ? "No sound" : (root.muted ? "Muted" : "Sound")
-        fill: root.tone("panel", "black")
-        ink: root.tone("text", "white")
-        ring: root.tone("focus", "white")
-        fontFamily: root.fontFamily
-        onActivated: if (root.api && root.world) root.api.toggleMute(root.world)
+    anchors.leftMargin: 10
+    anchors.rightMargin: 10
+    height: root.topBar
+
+    Row {
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 8
+      Canvas {
+        id: hudFlag
+        width: root.hudText
+        height: root.hudText
+        anchors.verticalCenter: parent.verticalCenter
+        onPaint: {
+          var ctx = getContext("2d")
+          if (!ctx) return
+          ctx.reset()
+          var pole = root.tone("pole")
+          var flag = root.tone("flag")
+          if (!pole || !flag) return
+          ctx.fillStyle = pole
+          ctx.fillRect(width * 0.16, height * 0.08, Math.max(2, width * 0.12), height * 0.84)
+          ctx.fillStyle = flag
+          ctx.beginPath()
+          ctx.moveTo(width * 0.26, height * 0.08)
+          ctx.lineTo(width * 0.92, height * 0.30)
+          ctx.lineTo(width * 0.26, height * 0.52)
+          ctx.fill()
+        }
+        onWidthChanged: requestPaint()
+        Component.onCompleted: requestPaint()
       }
       Text {
-        visible: !root.soundAvailable
-        text: "Sound needs qt6-multimedia"
-        color: root.tone("textDim", "white")
+        text: root.holeNumber
+        color: root.tone("text")
         font.family: root.fontFamily
-        font.pixelSize: 11
+        font.pixelSize: root.hudText
+        font.bold: true
         textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      Text {
+        text: "par " + root.par
+        color: root.tone("textDim")
+        font.family: root.fontFamily
+        font.pixelSize: Math.max(12, Math.round(root.hudText * 0.62))
+        textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
       }
     }
-    FocusButton {
-      visible: root.screenName === "play"
-      label: "Pause"
-      fill: root.tone("panel", "black")
-      ink: root.tone("text", "white")
-      ring: root.tone("focus", "white")
-      fontFamily: root.fontFamily
-      onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause") 
+
+    Row {
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 8
+      Rectangle {
+        width: Math.max(12, root.hudText * 0.72)
+        height: width
+        radius: width / 2
+        color: root.tone("ball")
+        border.width: 2
+        border.color: root.tone("ballRing")
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      Text {
+        text: root.strokes + " / " + root.par
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: root.hudText
+        font.bold: true
+        textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
+      }
     }
-    FocusButton {
-      visible: root.screenName === "play"
-      label: "Menu"
-      fill: root.tone("button", "white")
-      ink: root.tone("buttonText", "black")
-      ring: root.tone("focus", "white")
-      fontFamily: root.fontFamily
-      onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause")
+
+    Row {
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 8
+      Canvas {
+        id: windMark
+        width: root.hudText
+        height: root.hudText
+        rotation: root.windAngle * 180 / Math.PI
+        anchors.verticalCenter: parent.verticalCenter
+        onPaint: {
+          var ctx = getContext("2d")
+          if (!ctx) return
+          ctx.reset()
+          var ink = root.tone("wind")
+          if (!ink) return
+          ctx.fillStyle = ink
+          ctx.beginPath()
+          ctx.moveTo(width * 0.92, height * 0.5)
+          ctx.lineTo(width * 0.48, height * 0.12)
+          ctx.lineTo(width * 0.48, height * 0.34)
+          ctx.lineTo(width * 0.1, height * 0.34)
+          ctx.lineTo(width * 0.1, height * 0.66)
+          ctx.lineTo(width * 0.48, height * 0.66)
+          ctx.lineTo(width * 0.48, height * 0.88)
+          ctx.closePath()
+          ctx.fill()
+        }
+        onWidthChanged: requestPaint()
+        onRotationChanged: requestPaint()
+        Component.onCompleted: requestPaint()
+      }
+      Text {
+        text: root.windMph < 1 ? "Calm" : (Math.round(root.windMph) + " mph")
+        color: root.tone("text")
+        font.family: root.fontFamily
+        font.pixelSize: root.hudText
+        font.bold: true
+        textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
+      }
     }
   }
 
@@ -688,16 +831,6 @@ Item {
           var pal = root.colors || {}
           var w = root.world
           if (!w || !pal) return
-          var preview = w.preview || []
-          if (preview.length > 1 && pal.aim) {
-            ctx.strokeStyle = pal.aim
-            ctx.lineWidth = 1
-            ctx.beginPath()
-            ctx.moveTo(preview[0].x * tile, preview[0].y * tile)
-            for (var i = 1; i < preview.length; i++)
-              ctx.lineTo(preview[i].x * tile, preview[i].y * tile)
-            ctx.stroke()
-          }
           var trail = w.sim && w.sim.trail ? w.sim.trail : []
           if (trail.length && pal.aim) {
             ctx.fillStyle = pal.aim
@@ -717,6 +850,7 @@ Item {
             ctx.fillRect(bit.x * tile, bit.y * tile, 3, 3)
           }
           ctx.globalAlpha = 1
+          root.paintAim(ctx, tile, w)
         }
       }
 
@@ -760,17 +894,6 @@ Item {
         }
         onVisibleChanged: requestPaint()
         Component.onCompleted: requestPaint()
-      }
-
-      Rectangle {
-        visible: root.screenName === "play" && root.aimActive && !root.terrainOn
-        x: root.ballX * root.tile
-        y: root.ballY * root.tile
-        width: Math.max(4, root.aimPower * 148 / (layer.scale > 0 ? layer.scale : 1))
-        height: 2
-        color: root.tone("aim", "white")
-        transformOrigin: Item.Left
-        rotation: root.aimAngle * 180 / Math.PI
       }
 
       Rectangle {
@@ -848,6 +971,7 @@ Item {
         var bx = layer.x + root.ballX * root.tile * scale2
         var by = layer.y + root.ballY * root.tile * scale2
         root.api.aimFromDrag(root.world, mouse.x - bx, mouse.y - by)
+        if (fx) fx.requestPaint()
       }
       onReleased: function(mouse) {
         if (root.screenName === "editor") {
@@ -857,6 +981,7 @@ Item {
         if (!dragging) return
         dragging = false
         if (!root.terrainOn && root.api) root.api.shoot(root.world)
+        if (fx) fx.requestPaint()
       }
       onWheel: function(wheel) {
         if (root.terrainOn && root.api)
@@ -867,44 +992,75 @@ Item {
 
   Column {
     x: 8
-    y: parent.height - root.bottomBar + 2
+    y: parent.height - root.bottomBar + 4
     width: parent.width - 16
-    spacing: 2
-    visible: root.screenName === "play" || root.screenName === "editor" || root.messageLine !== ""
+    spacing: 6
+    visible: root.screenName === "play"
 
     Row {
+      id: meterRow
+      width: parent.width
       spacing: 3
-      visible: root.screenName === "play" && !root.terrainOn
+      visible: !root.terrainOn
       Repeater {
-        model: 8
+        model: 16
         Rectangle {
           required property int index
-          width: 14
-          height: 8
+          width: Math.max(2, (meterRow.width - 15 * meterRow.spacing) / 16)
+          height: root.meterH
           radius: 2
-          color: (index / 8) < root.aimPower
-                 ? (root.aimPower > 0.82 ? root.tone("meterHot", "white") : root.tone("meterOn", "white"))
-                 : root.tone("meterOff", "black")
+          color: {
+            var mark = (index + 1) / 16
+            if (root.aimPower + 0.001 < mark) return root.tone("meterOff")
+            if (mark > 0.82) return root.tone("meterHot")
+            return root.tone("meterOn")
+          }
           border.width: 1
-          border.color: root.tone("meterEdge", "white")
+          border.color: root.tone("meterEdge")
         }
       }
-      Rectangle {
-        width: 16
-        height: 10
-        radius: 5
-        color: root.tone("wind", "white")
-        rotation: root.windAngle * 180 / Math.PI
-        visible: root.windMph >= 1
+    }
+
+    Row {
+      anchors.horizontalCenter: parent.horizontalCenter
+      spacing: 10
+      visible: !root.terrainOn
+      FocusButton {
+        label: "Putt"
+        fill: root.tone("button")
+        ink: root.tone("buttonText")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
+        fontFamily: root.fontFamily
+        fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+        passPlay: root.overlayName === ""
+        onActivated: if (root.api && root.world) root.api.shoot(root.world)
+      }
+      FocusButton {
+        label: "Menu"
+        fill: root.tone("panel")
+        ink: root.tone("text")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
+        fontFamily: root.fontFamily
+        fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+        passPlay: root.overlayName === ""
+        onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause")
       }
     }
 
     Text {
       width: parent.width
-      text: root.messageLine || root.holeWord || root.statusLine
-      color: root.tone("text", "white")
+      horizontalAlignment: Text.AlignHCenter
+      text: {
+        var line = root.messageLine || root.holeWord || root.statusLine
+        if (root.soundAvailable) return line
+        var hint = "Sound needs qt6-multimedia"
+        return line ? (line + "  " + hint) : hint
+      }
+      color: root.tone("text")
       font.family: root.fontFamily
-      font.pixelSize: 12
+      font.pixelSize: Math.max(13, Math.min(18, Math.round(root.hudText * 0.7)))
       elide: Text.ElideRight
       textFormat: Text.PlainText
       visible: text !== ""
@@ -925,10 +1081,11 @@ Item {
         text: root.courseName
         placeholderText: "Course name"
         maximumLength: 32
-        fill: root.tone("panel", "black")
-        ink: root.tone("text", "white")
-        dim: root.tone("textDim", "white")
-        ring: root.tone("focus", "white")
+        fill: root.tone("panel")
+        ink: root.tone("text")
+        dim: root.tone("textDim")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
         fontFamily: root.fontFamily
         onAccepted: function(value) { if (root.api) root.api.setCourseName(root.world, value) }
         onRejected: root.forceActiveFocus()
@@ -937,10 +1094,11 @@ Item {
         text: root.holeName
         placeholderText: "Hole name"
         maximumLength: 42
-        fill: root.tone("panel", "black")
-        ink: root.tone("text", "white")
-        dim: root.tone("textDim", "white")
-        ring: root.tone("focus", "white")
+        fill: root.tone("panel")
+        ink: root.tone("text")
+        dim: root.tone("textDim")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
         fontFamily: root.fontFamily
         onAccepted: function(value) { if (root.api) root.api.setHoleName(root.world, value) }
         onRejected: root.forceActiveFocus()
@@ -949,10 +1107,11 @@ Item {
         text: root.authorName
         placeholderText: "Author"
         maximumLength: 32
-        fill: root.tone("panel", "black")
-        ink: root.tone("text", "white")
-        dim: root.tone("textDim", "white")
-        ring: root.tone("focus", "white")
+        fill: root.tone("panel")
+        ink: root.tone("text")
+        dim: root.tone("textDim")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
         fontFamily: root.fontFamily
         onAccepted: function(value) { if (root.api) root.api.setAuthor(root.world, value) }
         onRejected: root.forceActiveFocus()
@@ -968,9 +1127,10 @@ Item {
           required property string modelData
           label: modelData
           lit: modelData === root.toolName
-          fill: root.tone("panel", "black")
-          ink: root.tone("text", "white")
-          ring: root.tone("focus", "white")
+          fill: root.tone("panel")
+          ink: root.tone("text")
+          edge: root.tone("panelEdge")
+          ring: root.tone("focus")
           fontFamily: root.fontFamily
           onActivated: if (root.api) root.api.setTool(root.world, modelData)
         }
@@ -980,37 +1140,37 @@ Item {
     Flow {
       width: parent.width
       spacing: 4
-      FocusButton { label: "Par -"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Par -"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api && root.holeObj) root.api.setPar(root.world, root.holeObj.par - 1) }
-      FocusButton { label: "Par +"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Par +"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api && root.holeObj) root.api.setPar(root.world, root.holeObj.par + 1) }
-      FocusButton { label: "Wider"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Wider"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.resizeCurrent(root.world, 1, 0) }
-      FocusButton { label: "Narrower"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Narrower"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.resizeCurrent(root.world, -1, 0) }
-      FocusButton { label: "Taller"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Taller"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.resizeCurrent(root.world, 0, 1) }
-      FocusButton { label: "Shorter"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Shorter"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.resizeCurrent(root.world, 0, -1) }
-      FocusButton { label: "Add hole"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Add hole"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.addHole(root.world) }
-      FocusButton { label: "Duplicate"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Duplicate"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.duplicateHole(root.world) }
-      FocusButton { label: "Delete hole"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Delete hole"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.deleteHole(root.world) }
-      FocusButton { label: "Playtest"; fill: root.tone("button", "white"); ink: root.tone("buttonText", "black"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Playtest"; fill: root.tone("button"); ink: root.tone("buttonText"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.playtest(root.world) }
-      FocusButton { label: "Save"; fill: root.tone("button", "white"); ink: root.tone("buttonText", "black"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Save"; fill: root.tone("button"); ink: root.tone("buttonText"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.remember(root.world) }
-      FocusButton { label: "Import"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Import"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: { if (root.api) root.api.setOverlay(root.world, "import"); root.inboxRefresh() } }
-      FocusButton { label: "Export"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Export"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: root.exportRequested() }
-      FocusButton { label: "Undo"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Undo"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.undoEdit(root.world) }
-      FocusButton { label: "Redo"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Redo"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.redoEdit(root.world) }
-      FocusButton { label: "Done"; fill: root.tone("panel", "black"); ink: root.tone("text", "white"); ring: root.tone("focus", "white"); fontFamily: root.fontFamily
+      FocusButton { label: "Done"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.leaveEditor(root.world) }
     }
   }
@@ -1041,6 +1201,7 @@ Item {
         label: "Open window"
         fill: root.tone("button")
         ink: root.tone("buttonText")
+        edge: root.tone("panelEdge")
         ring: root.tone("focus")
         fontFamily: root.fontFamily
         onActivated: root.surfaceRequested("window")
@@ -1048,115 +1209,137 @@ Item {
     }
   }
 
-  Rectangle {
-    visible: root.showMenu || root.overlayName === "help" || root.overlayName === "card"
+  Item {
+    id: menuLayer
+    visible: root.showMenu
     anchors.fill: parent
-    color: root.tone("panel")
-    border.width: 2
-    border.color: root.tone("panelEdge")
+
+    Rectangle {
+      anchors.fill: parent
+      color: root.tone("shadow")
+      opacity: 0.72
+    }
 
     MouseArea {
       anchors.fill: parent
       onPressed: function(mouse) { mouse.accepted = true }
     }
 
-    Column {
-      anchors.fill: parent
-      anchors.margins: 10
-      spacing: 6
+    Rectangle {
+      id: menuCard
+      anchors.centerIn: parent
+      width: Math.min(parent.width - 28, 460)
+      height: Math.min(parent.height - 24, cardCol.implicitHeight + 28)
+      radius: 10
+      color: root.tone("panel")
+      border.width: 2
+      border.color: root.tone("panelEdge")
+      clip: true
 
-      Item {
-        id: titleMarkBox
-        width: parent.width
-        height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + 6 : 0
-        visible: height > 0
-        LogoGlyph {
-          id: titleLogo
-          anchors.horizontalCenter: parent.horizontalCenter
-          anchors.top: parent.top
-          size: root.hostName === "panel" ? 48 : Math.min(root.hostName === "fullscreen" ? 220 : 168, Math.max(104, root.height * 0.24))
-          titleMark: true
-          colors: root.colors
-          ink: root.tone("text")
-          focus: false
-          activeFocusOnTab: false
-        }
-      }
+      Column {
+        id: cardCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 14
+        spacing: 8
 
-      Text {
-        width: parent.width
-        text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? root.holeWord : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: 16
-        textFormat: Text.PlainText
-      }
-
-      Text {
-        width: parent.width
-        visible: root.overlayName === "settings" && root.statusLine !== ""
-        text: root.statusLine
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: 13
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-      }
-
-      Text {
-        width: parent.width
-        visible: root.overlayName === "import" && root.importLine !== ""
-        text: root.importLine
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: 13
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-      }
-
-      Flickable {
-        width: parent.width
-        height: Math.min(180, parent.height * 0.45)
-        contentHeight: info.implicitHeight
-        clip: true
-        visible: root.overlayName === "help" || root.overlayName === "card"
-        Text {
-          id: info
+        Item {
+          id: titleMarkBox
           width: parent.width
-          text: root.overlayName === "card" ? root.cardBody : root.helpBody
-          color: root.tone("text", "white")
+          height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + 4 : 0
+          visible: height > 0
+          LogoGlyph {
+            id: titleLogo
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            size: root.hostName === "fullscreen" ? 120 : (root.hostName === "window" ? 96 : 56)
+            titleMark: true
+            colors: root.colors
+            ink: root.tone("text")
+            focus: false
+            activeFocusOnTab: false
+          }
+        }
+
+        Text {
+          width: parent.width
+          text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? root.holeWord : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
+          color: root.tone("text")
           font.family: root.fontFamily
-          font.pixelSize: 13
+          font.pixelSize: Math.max(16, Math.min(22, root.hudText))
+          font.bold: true
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          width: parent.width
+          visible: root.overlayName === "settings" && root.statusLine !== ""
+          text: root.statusLine
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
           wrapMode: Text.WordWrap
           textFormat: Text.PlainText
         }
-      }
 
-      Flickable {
-        id: menuFlick
-        width: parent.width
-        height: parent.height - y
-        contentHeight: menuCol.height
-        clip: true
-        Column {
-          id: menuCol
+        Text {
           width: parent.width
-          spacing: 4
-          Repeater {
-            id: menuRep
-            model: root.menuItems
-            FocusButton {
-              required property var modelData
-              required property int index
-              width: Math.min(menuCol.width, Math.max(implicitWidth, 180))
-              label: modelData.label
-              fill: root.tone("button", "white")
-              ink: root.tone("buttonText", "black")
-              ring: root.tone("focus", "white")
-              fontFamily: root.fontFamily
-              onActivated: root.act(modelData.id)
-              KeyNavigation.up: index > 0 ? menuRep.itemAt(index - 1) : null
-              KeyNavigation.down: index + 1 < menuRep.count ? menuRep.itemAt(index + 1) : null
+          visible: root.overlayName === "import" && root.importLine !== ""
+          text: root.importLine
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+
+        Flickable {
+          width: parent.width
+          height: (root.overlayName === "help" || root.overlayName === "card") ? Math.min(info.implicitHeight, root.hostName === "panel" ? 120 : 180) : 0
+          contentHeight: info.implicitHeight
+          clip: true
+          visible: root.overlayName === "help" || root.overlayName === "card"
+          Text {
+            id: info
+            width: parent.width
+            text: root.overlayName === "card" ? root.cardBody : root.helpBody
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+          }
+        }
+
+        Flickable {
+          id: menuFlick
+          width: parent.width
+          height: Math.min(menuCol.implicitHeight, root.hostName === "panel" ? 220 : 320)
+          contentHeight: menuCol.implicitHeight
+          clip: true
+          Column {
+            id: menuCol
+            width: parent.width
+            spacing: 4
+            Repeater {
+              id: menuRep
+              model: root.menuItems
+              FocusButton {
+                required property var modelData
+                required property int index
+                width: menuCol.width
+                label: modelData.label
+                fill: modelData.id === "next" ? root.tone("button") : root.tone("panel")
+                ink: modelData.id === "next" ? root.tone("buttonText") : root.tone("text")
+                edge: root.tone("panelEdge")
+                ring: root.tone("focus")
+                fontFamily: root.fontFamily
+                fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+                onActivated: root.act(modelData.id)
+                KeyNavigation.up: index > 0 ? menuRep.itemAt(index - 1) : null
+                KeyNavigation.down: index + 1 < menuRep.count ? menuRep.itemAt(index + 1) : null
+              }
             }
           }
         }

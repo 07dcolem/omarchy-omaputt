@@ -1,43 +1,64 @@
 import QtQuick
 
-// Focusable button. The ring color is the palette focus color, which is
-// guarded to at least 3:1 against the panel behind it.
+// Focusable button. The ring sits outside the face, in the palette focus
+// color, which is guarded to at least 3:1 against the panel and the page.
 Rectangle {
   id: root
 
   property string label: ""
   property color ink: "white"
   property color fill: "black"
+  property color edge: "transparent"
   property color ring: "white"
   property string fontFamily: "sans-serif"
-  property int fontPixelSize: 13
+  property int fontPixelSize: 14
   property bool lit: false
+  // While putting, Space and the aim keys belong to the course. Enter still
+  // activates the focused control.
+  property bool passPlay: false
 
   signal activated()
 
   objectName: "focus"
-  implicitWidth: Math.max(44, labelText.implicitWidth + 18)
-  implicitHeight: Math.max(32, labelText.implicitHeight + 12)
-  radius: 4
-  color: root.fill
-  border.width: (root.activeFocus || root.lit) ? 2 : 1
-  border.color: (root.activeFocus || root.lit) ? root.ring : root.ink
+  implicitWidth: Math.max(64, labelText.implicitWidth + 28)
+  implicitHeight: Math.max(40, labelText.implicitHeight + 20)
+  radius: 8
+  color: "transparent"
   activeFocusOnTab: true
 
-  Text {
-    id: labelText
-    anchors.left: parent.left
-    anchors.right: parent.right
-    anchors.leftMargin: 8
-    anchors.rightMargin: 8
-    anchors.verticalCenter: parent.verticalCenter
-    horizontalAlignment: Text.AlignHCenter
-    text: root.label
-    color: root.ink
-    font.family: root.fontFamily
-    font.pixelSize: root.fontPixelSize
-    textFormat: Text.PlainText
-    elide: Text.ElideRight
+  Rectangle {
+    id: face
+    anchors.fill: parent
+    anchors.margins: 4
+    radius: 6
+    color: root.fill
+    border.width: root.lit ? 2 : 1
+    border.color: root.lit ? root.ring : root.edge
+
+    Text {
+      id: labelText
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.leftMargin: 8
+      anchors.rightMargin: 8
+      anchors.verticalCenter: parent.verticalCenter
+      horizontalAlignment: Text.AlignHCenter
+      text: root.label
+      color: root.ink
+      font.family: root.fontFamily
+      font.pixelSize: root.fontPixelSize
+      textFormat: Text.PlainText
+      elide: Text.ElideRight
+    }
+  }
+
+  Rectangle {
+    visible: root.activeFocus
+    anchors.fill: parent
+    radius: 8
+    color: "transparent"
+    border.width: 3
+    border.color: root.ring
   }
 
   MouseArea {
@@ -46,6 +67,14 @@ Rectangle {
   }
 
   Keys.onPressed: function(event) {
+    var aimKey = event.key === Qt.Key_Space || event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                 || event.key === Qt.Key_Up || event.key === Qt.Key_Down
+                 || event.key === Qt.Key_A || event.key === Qt.Key_D
+                 || event.key === Qt.Key_W || event.key === Qt.Key_S
+    if (root.passPlay && aimKey) {
+      event.accepted = false
+      return
+    }
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
       root.activated()
       event.accepted = true

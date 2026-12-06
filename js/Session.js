@@ -49,7 +49,7 @@ var OmaSession = (function () {
         sim: { ball: { x: 1, y: 1, vx: 0, vy: 0, spin: 0 }, phase: "aim", strokes: 0, hazardKind: "", trail: [] },
         wind: { angle: 0, mph: 0 },
         roundSeed: 1,
-        aim: { active: false, angle: -Math.PI / 2, power: 0.35, charging: false },
+        aim: { active: false, angle: -Math.PI / 2, power: 0, charging: false },
         terrain: false,
         inspect: { x: 0, y: 0, zoom: 1 },
         editor: {
@@ -151,7 +151,7 @@ var OmaSession = (function () {
       w.shotOrigin = { x: spot.x, y: spot.y }
       if (!keepWind) w.wind = windFor(w, hole)
       var ang = Math.atan2(hole.cup.y - spot.y, hole.cup.x - spot.x)
-      w.aim = { active: false, angle: ang, power: 0.35, charging: false }
+      w.aim = { active: false, angle: ang, power: 0, charging: false }
       w.sinkT = 0
       w.hazardT = 0
       w.rollSteps = 0
@@ -372,7 +372,15 @@ var OmaSession = (function () {
 
     function setCharging(w, on) {
       if (w.screen !== "play" || w.overlay || w.terrain) return
-      w.aim.charging = !!on
+      var next = !!on
+      // A tap can be released before the next tick. The press itself has to
+      // move the meter, or Enter after the first putt looks dead.
+      if (next && !w.aim.charging && w.sim.phase === "aim") {
+        w.aim.power = clamp(w.aim.power + 0.125, 0, 1)
+        w.aim.active = w.aim.power > 0.03
+      }
+      w.aim.charging = next
+      bump(w)
     }
 
     function restartHole(w) {

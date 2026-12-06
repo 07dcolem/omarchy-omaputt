@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offscreen load of GameView. Skips only when that file is absent.
+# Offscreen QML: one putt, a full hole, and the helper queue. Skips only
+# when GameView.qml is absent.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GV="$ROOT/GameView.qml"
@@ -9,12 +10,40 @@ if [[ ! -f "$GV" ]]; then
 fi
 export QT_QPA_PLATFORM=offscreen
 export QT_FORCE_STDERR_LOGGING=1
-qml6 "$ROOT/tests/qml/Smoke.qml" -- "$GV"
-code=$?
-if [[ $code -eq 0 ]]; then
+fail=0
+
+run_one() {
+  local name=$1
+  shift
+  local log="/tmp/omaputt-${name}.log"
+  if "$@" >"$log" 2>&1; then
+    if grep -q "Cannot assign" "$log"; then
+      echo "FAIL $name assigned a missing property"
+      cat "$log"
+      fail=1
+      return
+    fi
+    echo "PASS $name"
+  else
+    echo "FAIL $name"
+    cat "$log"
+    fail=1
+  fi
+}
+
+run_one smoke qml6 "$ROOT/tests/qml/Smoke.qml" -- "$GV"
+run_one play qml6 "$ROOT/tests/qml/PlayHole.qml" -- "$GV"
+run_one jobs env \
+  QML_IMPORT_PATH="$ROOT/tests/stubs${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}" \
+  QML2_IMPORT_PATH="$ROOT/tests/stubs${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}" \
+  qml6 "$ROOT/tests/qml/Jobs.qml" -- "$ROOT/Service.qml"
+if ! grep -q "omaputt-stub-process" /tmp/omaputt-jobs.log; then
+  echo "FAIL jobs stub did not run"
+  fail=1
+fi
+if [[ "$fail" -eq 0 ]]; then
   printf 'PASS\n' > /tmp/omaputt-smoke-result
 else
   printf 'FAIL\n' > /tmp/omaputt-smoke-result
-  echo "FAIL smoke exit $code"
 fi
-exit "$code"
+exit "$fail"

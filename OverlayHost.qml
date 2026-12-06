@@ -17,6 +17,7 @@ Item {
 
   onServiceChanged: claim()
   Component.onCompleted: claim()
+  Component.onDestruction: if (service && service.releaseOverlay) service.releaseOverlay(root)
 
   PanelWindow {
     id: stage

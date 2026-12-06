@@ -11,6 +11,7 @@ FocusScope {
   property color ink: "white"
   property color dim: "white"
   property color ring: "white"
+  property color edge: "transparent"
   property color fill: "black"
   property string fontFamily: "sans-serif"
   property int fontPixelSize: 14
@@ -26,7 +27,7 @@ FocusScope {
   property bool caretOn: true
 
   implicitWidth: 160
-  implicitHeight: line.implicitHeight + 10
+  implicitHeight: line.implicitHeight + 18
   activeFocusOnTab: true
 
   onActiveFocusChanged: {
@@ -59,11 +60,21 @@ FocusScope {
   }
 
   Rectangle {
+    visible: root.activeFocus
     anchors.fill: parent
+    radius: 8
+    color: "transparent"
+    border.width: 3
+    border.color: root.ring
+  }
+
+  Rectangle {
+    anchors.fill: parent
+    anchors.margins: 4
     radius: 4
     color: root.fill
-    border.width: root.activeFocus ? 2 : 1
-    border.color: root.activeFocus ? root.ring : root.dim
+    border.width: 1
+    border.color: root.edge.a > 0 ? root.edge : root.dim
 
     Text {
       id: line
