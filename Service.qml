@@ -7,6 +7,7 @@ import "js/Course.js" as Course
 import "js/Rules.js" as Rules
 import "js/Courses.js" as Courses
 import "js/Session.js" as Session
+import "js/Motion.js" as Motion
 
 // One keep-loaded world shared by the bar, the window, and full screen.
 Item {
@@ -687,7 +688,8 @@ Item {
       engine: Engine.OmaEngine,
       course: Course.OmaCourse,
       rules: Rules.OmaRules,
-      courses: Courses.OmaCourses
+      courses: Courses.OmaCourses,
+      motion: Motion.OmaMotion
     })
     world = api.create()
     world.allowEditor = false

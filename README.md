@@ -96,13 +96,15 @@ omarchy-shell io.github.07dcolem.omaputt close
 
 Tab and Shift+Tab move focus. Arrow keys move within a list. Enter or Space activates the focused control. The focus ring uses the theme palette and stays at least 3:1 against its background.
 
-The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. Zoomed play uses a lighter version of that slope drawing, plus small downhill marks, streaks that drift with the wind, and a wind arrow at the edge of the view. The hole-done card shows strokes, par, and the score word.
+The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. Those menus and cards pop open and closed with the same window motion as the desktop. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. Zoomed play uses a lighter version of that slope drawing, plus small downhill marks, streaks that drift with the wind, and a wind arrow at the edge of the view. The hole-done card shows strokes, par, and the score word.
+
+Moving to the next hole plays one short transition, about half a second: a pop, a sideways scroll, a split into tiles, a retile, or a workspace slide. The panel, the window, and full screen all use it. The field still meets the panel edges when the motion ends, including when the next hole is a different shape. Play zoom stays at the level you set and comes back when the new hole is ready. **Animations** in Settings is on until you turn it off. Reduced motion, or Animations off, changes the hole and the menus immediately.
 
 Most holes are clear. Some roll rain, a storm, gusty wind, or fog for that hole in the round. Rain shortens the roll a little. A storm does that and moves the wind while you play. Gusty wind is stronger and moves the same way. Fog hides the far part of the aim line. The HUD names the condition next to the wind, and says nothing extra on a clear hole. Rarely, something stranger shows up, and it is easy to spot. **Weather** in Settings is on until you turn it off. Off plays every hole in the clear. When Omarchy has animations turned off, the moving rain, wind streaks, and flashes stop, a few of those strangers stay where they landed, and the label and the fog veil stay.
 
 ### Settings
 
-Settings is in the course list. Shake, mute, and weather apply to the round. **Weather** is on until you turn it off. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, removes the icon only if the saved checksum still matches, and drops the icon records. When the hicolor icon index is present, the icon cache is refreshed. That refresh never blocks the toggle.
+Settings is in the course list. Shake, mute, weather, and animations apply to the round. **Weather** is on until you turn it off. **Animations** is on until you turn it off. Off, like reduced motion, skips hole transitions and menu pops. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, removes the icon only if the saved checksum still matches, and drops the icon records. When the hicolor icon index is present, the icon cache is refreshed. That refresh never blocks the toggle.
 
 The launcher works only while the Omarchy shell is running. `omarchy-shell` forwards the open request to the shell. It does not start the shell. If `omaputt.png` is already someone else's file, the icon is installed as `omaputt-plugin` instead. If that name is taken too, the launcher entry uses a generic icon and the other files are left alone.
 
@@ -174,7 +176,7 @@ Export copies that JSON to the clipboard, or writes it under `~/.local/state/oma
 
 | Path | What it is |
 | --- | --- |
-| `~/.local/state/omarchy/omaputt/settings.json` | Mute, screen shake, Add to app launcher, last course. Schema version 1. Starts muted, launcher off. |
+| `~/.local/state/omarchy/omaputt/settings.json` | Mute, screen shake, weather, animations, Add to app launcher, last course. Schema version 1. Starts muted, launcher off, weather and animations on. A missing animations key stays on. |
 | `~/.local/state/omarchy/omaputt/scores.json` | Best total per course and best per hole. |
 | `~/.local/state/omarchy/omaputt/courses/` | Custom courses, one file per generated id. |
 | `~/.local/state/omarchy/omaputt/index.json` | Checksums for courses this plugin wrote. A file without a matching checksum is left in place. |

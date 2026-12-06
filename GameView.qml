@@ -1,6 +1,7 @@
 import QtQuick
 import "js/Palette.js" as PaletteJs
 import "js/Layout.js" as LayoutJs
+import "js/Motion.js" as MotionJs
 
 // One course view for the panel, the window, and full screen.
 // Terrain is a Canvas. The ball, flag, aim line, and HUD are scene items.
@@ -111,8 +112,53 @@ Item {
   property real playPointerY: 0
   property real playPointerQuiet: 1000
   property bool playDragging: false
-  readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn
+  readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn && !holeMoving
   property bool reduceMotion: false
+  property bool animationsOn: true
+  property bool holeMoving: false
+  property string holeEffect: ""
+  property real holeElapsed: 0
+  property real holeDur: 1
+  property int fromCols: 0
+  property int fromRows: 0
+  property var fromHole: null
+  property real fromBallX: 0
+  property real fromBallY: 0
+  property real fxInX: 0
+  property real fxInY: 0
+  property real fxInScale: 1
+  property real fxInOpacity: 1
+  property real fxOutX: 0
+  property real fxOutY: 0
+  property real fxOutScale: 1
+  property real fxOutOpacity: 0
+  property real fxOutTile: 8
+  property bool fxTiles: false
+  property int fxCount: 1
+  property real fxGap: 0
+  property real fxBlend: 1
+  property real fxNudge: 0
+  property real fxBorder: 0
+  property string outPaintKey: ""
+  property bool menuPopOn: false
+  property string menuPopDir: ""
+  property real menuPopElapsed: 0
+  property real menuScale: 1
+  property real menuOpacity: 1
+  property bool menuClosing: false
+  property var heldScroll: []
+  property var heldPin: []
+  property string heldOverlay: ""
+  property string heldScreen: ""
+  property string heldInfoText: ""
+  property bool heldInfo: false
+  property string heldHoleSummary: ""
+  property string heldStatus: ""
+  property string heldImport: ""
+  property real fxBoxX: 0
+  property real fxBoxY: 0
+  property real fxBoxW: 1
+  property real fxBoxH: 1
   property bool weatherOn: true
   property string weatherType: "clear"
   property string weatherLabel: ""
@@ -138,8 +184,22 @@ Item {
     frameTop: frameTop,
     frameBottom: frameBottom
   })
-  readonly property int panelNeedWidth: panelFit.contentWidth
-  readonly property int panelNeedHeight: panelFit.contentHeight
+  readonly property int panelNeedWidth: {
+    if (hostName !== "panel" || !holeMoving || fromCols < 1 || holeDur <= 0) return panelFit.contentWidth
+    var u = holeElapsed / holeDur
+    if (u >= 1) return panelFit.contentWidth
+    if (u < 0) u = 0
+    var fromFit = panelBox(fromCols, fromRows, fromCols >= 4 && fromRows >= 4)
+    return Math.round(fromFit.contentWidth + (panelFit.contentWidth - fromFit.contentWidth) * u)
+  }
+  readonly property int panelNeedHeight: {
+    if (hostName !== "panel" || !holeMoving || fromRows < 1 || holeDur <= 0) return panelFit.contentHeight
+    var u = holeElapsed / holeDur
+    if (u >= 1) return panelFit.contentHeight
+    if (u < 0) u = 0
+    var fromFit = panelBox(fromCols, fromRows, fromCols >= 4 && fromRows >= 4)
+    return Math.round(fromFit.contentHeight + (panelFit.contentHeight - fromFit.contentHeight) * u)
+  }
 
   // fitTile ignores the bars, so the type size does not loop through them.
   // The panel type stays at 14 so a wider card does not grow the bars and
@@ -265,6 +325,260 @@ Item {
     }
     if (halo && halo !== "transparent") tip(1.35, halo)
     tip(1, ink)
+  }
+
+  function paintCourse(ctx, hole, tile, viewW, viewH, terrain, zoomed) {
+    if (!ctx || !(tile > 0)) return
+
+          var pal = root.colors || {}
+          if (pal.void) {
+            ctx.fillStyle = pal.void
+            ctx.fillRect(0, 0, viewW, viewH)
+          }
+          if (!hole || !hole.surfaces) return
+          var shade = PaletteJs.OmaPalette.shade
+          var cols = hole.cols
+          var rows = hole.rows
+          function heightAt(col, row) {
+            if (!hole.heights || col < 0 || row < 0 || col >= cols || row >= rows) return 0
+            var hv = hole.heights[row * cols + col]
+            return hv || 0
+          }
+          var hMin = 0
+          var hMax = 0
+          var haveH = false
+          if (hole.heights) {
+            for (var hi = 0; hi < hole.heights.length; hi++) {
+              var sample = hole.heights[hi] || 0
+              if (!haveH) { hMin = sample; hMax = sample; haveH = true }
+              else {
+                if (sample < hMin) hMin = sample
+                if (sample > hMax) hMax = sample
+              }
+            }
+          }
+          var hSpan = Math.max(0.2, hMax - hMin)
+          for (var r = 0; r < rows; r++) {
+            for (var c = 0; c < cols; c++) {
+              var surf = hole.surfaces[r * cols + c]
+              var h = heightAt(c, r)
+              var base = pal.rough
+              var alt = base
+              if (surf === "green") {
+                base = pal.turf
+                alt = pal.turfAlt || base
+              } else if (surf === "fairway") {
+                base = pal.fairway
+                alt = pal.fairwayAlt || base
+              } else if (surf === "sand") {
+                base = pal.sand
+                alt = base
+              } else if (surf === "water") {
+                base = pal.water
+                alt = base
+              } else if (surf === "wall") {
+                base = pal.wall
+                alt = base
+              } else if (surf === "void") {
+                base = pal.void
+                alt = base
+              }
+              var color = ((c + r) % 2 === 0) ? base : alt
+              if (!color) continue
+              var lift = haveH ? ((h - hMin) / hSpan - 0.5) * (terrain ? 10 : (zoomed ? 7 : 4)) : 0
+              try { color = shade(color, lift) } catch (e) {}
+              var x = c * tile
+              var y = r * tile
+              ctx.fillStyle = color
+              ctx.fillRect(x, y, tile + 0.5, tile + 0.5)
+              // Downhill edge is darker, uphill edge is lighter. Terrain view
+              // uses a wider band plus contour lines so the slope reads clearly.
+              var west = h - heightAt(c - 1, r)
+              var north = h - heightAt(c, r - 1)
+              var mag = terrain ? 3.2 : (zoomed ? 2.15 : 1.3)
+              var strip = Math.max(2, tile * (terrain ? 0.34 : (zoomed ? 0.28 : 0.22)))
+              function edge(delta, x0, y0, w0, h0) {
+                if (delta > 0.03) {
+                  try { ctx.fillStyle = shade(color, -mag) } catch (e4) { return }
+                  ctx.fillRect(x0, y0, w0, h0)
+                } else if (delta < -0.03) {
+                  try { ctx.fillStyle = shade(color, mag * 0.65) } catch (e5) { return }
+                  ctx.fillRect(x0, y0, w0, h0)
+                }
+              }
+              edge(west, x, y, strip, tile + 0.5)
+              edge(north, x, y, tile + 0.5, strip)
+              if (terrain || zoomed) {
+                var step = terrain ? 0.35 : 0.55
+                var band = Math.floor((h - hMin) / step)
+                var bandE = Math.floor((heightAt(c + 1, r) - hMin) / step)
+                var bandS = Math.floor((heightAt(c, r + 1) - hMin) / step)
+                var depth = terrain ? -6 : -3.4
+                try { ctx.strokeStyle = shade(color, depth) } catch (e6) { ctx.strokeStyle = pal.shadow || color }
+                ctx.lineWidth = Math.max(1, tile * (terrain ? 0.07 : 0.04))
+                ctx.beginPath()
+                if (band !== bandE) {
+                  ctx.moveTo(x + tile, y)
+                  ctx.lineTo(x + tile, y + tile)
+                }
+                if (band !== bandS) {
+                  ctx.moveTo(x, y + tile)
+                  ctx.lineTo(x + tile, y + tile)
+                }
+                ctx.stroke()
+              }
+              if (zoomed && surf !== "void" && surf !== "wall" && surf !== "water" && ((c * 3 + r * 5) % 4) === 0) {
+                var hL = heightAt(c - 1, r)
+                var hR = heightAt(c + 1, r)
+                var hU = heightAt(c, r - 1)
+                var hD = heightAt(c, r + 1)
+                root.paintChevron(ctx, x, y, tile, hL - hR, hU - hD, pal)
+              }
+              if (surf === "sand" && pal.sand) {
+                var rake = pal.shadow || color
+                try { rake = shade(pal.sand, h - 1.2) } catch (e2) {}
+                ctx.strokeStyle = rake
+                ctx.lineWidth = 1
+                ctx.beginPath()
+                for (var k = 1; k <= 3; k++) {
+                  var yy = y + (tile * k) / 4
+                  ctx.moveTo(x + 2, yy)
+                  ctx.lineTo(x + tile - 2, yy)
+                }
+                ctx.stroke()
+              } else if (surf === "water" && pal.waterHi) {
+                ctx.strokeStyle = pal.waterHi
+                ctx.beginPath()
+                ctx.arc(x + tile * 0.45, y + tile * 0.42, Math.max(1, tile * 0.18), 0, Math.PI)
+                ctx.stroke()
+              } else if (surf === "wall" && pal.wallSide) {
+                var inset = Math.max(1, tile * 0.14)
+                var side = pal.wallSide
+                try { side = shade(pal.wallSide, h) } catch (e3) {}
+                ctx.fillStyle = side
+                ctx.fillRect(x + inset, y + inset, tile - inset * 2, tile - inset * 2)
+                ctx.strokeStyle = pal.shadow || side
+                ctx.beginPath()
+                ctx.moveTo(x + inset, y + tile * 0.46)
+                ctx.lineTo(x + tile - inset, y + tile * 0.46)
+                ctx.stroke()
+              }
+            }
+          }
+          if ((hole.ornament === "mill") && hole.cup && pal.pole && pal.flag) {
+            var mx = hole.cup.x * tile
+            var my = hole.cup.y * tile - tile * 0.85
+            ctx.fillStyle = pal.pole
+            ctx.fillRect(mx - Math.max(1, tile * 0.04), my, Math.max(2, tile * 0.08), tile * 0.7)
+            ctx.fillStyle = pal.flag
+            ctx.beginPath()
+            ctx.moveTo(mx, my)
+            ctx.lineTo(mx + tile * 0.42, my + tile * 0.16)
+            ctx.lineTo(mx, my + tile * 0.32)
+            ctx.fill()
+          }
+  }
+
+  function paintSnapshot(ctx, hole, tile, bx, by) {
+    if (!ctx || !hole || !(tile > 0)) return
+    paintCourse(ctx, hole, tile, hole.cols * tile, hole.rows * tile, false, false)
+    if (!hole.cup) return
+    var cx = hole.cup.x * tile
+    var cy = hole.cup.y * tile
+    ctx.fillStyle = tone("cup")
+    ctx.beginPath()
+    ctx.arc(cx, cy, Math.max(2, tile * 0.16), 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = tone("pole")
+    ctx.fillRect(cx, cy - tile * 0.85, Math.max(1, tile * 0.06), tile * 0.7)
+    ctx.fillStyle = tone("flag")
+    ctx.beginPath()
+    ctx.moveTo(cx, cy - tile * 0.85)
+    ctx.lineTo(cx + tile * 0.42, cy - tile * 0.69)
+    ctx.lineTo(cx, cy - tile * 0.53)
+    ctx.fill()
+    ctx.fillStyle = tone("ball")
+    ctx.beginPath()
+    ctx.arc(bx * tile, by * tile, Math.max(2, tile * 0.14), 0, Math.PI * 2)
+    ctx.fill()
+    ctx.lineWidth = 2
+    ctx.strokeStyle = tone("ballRing")
+    ctx.stroke()
+  }
+
+  function paintHoleInto(ctx, hole, fx, fy, fw, fh, dx, dy, dw, dh) {
+    if (!ctx || !hole || dw < 1 || dh < 1 || fw <= 0 || fh <= 0) return
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(dx, dy, dw, dh)
+    ctx.clip()
+    var cell = dw / (fw * hole.cols)
+    ctx.translate(dx - fx * hole.cols * cell, dy - fy * hole.rows * cell)
+    paintCourse(ctx, hole, cell, hole.cols * cell, hole.rows * cell, false, false)
+    ctx.restore()
+  }
+
+  // Split and retile draw the course as bordered panes with a small gap
+  // between them, the way Hyprland tiles windows. The border is the theme accent.
+  function paintTiled(ctx, viewW, viewH) {
+    if (!ctx || viewW < 2 || viewH < 2) return
+    var pal = root.colors || {}
+    ctx.clearRect(0, 0, viewW, viewH)
+    if (pal.void) {
+      ctx.fillStyle = pal.void
+      ctx.fillRect(0, 0, viewW, viewH)
+    }
+    var count = root.fxCount > 0 ? root.fxCount : 1
+    var colsN = count <= 1 ? 1 : 2
+    var rowsN = count >= 4 ? 2 : 1
+    var boxW = root.fxBoxW > 1 ? root.fxBoxW : viewW
+    var boxH = root.fxBoxH > 1 ? root.fxBoxH : viewH
+    var gapUnit = Math.max(8, Math.min(16, Math.round(Math.min(boxW, boxH) * 0.025)))
+    var gapPx = (root.fxGap > 0 ? root.fxGap : 0) * gapUnit
+    var gapCap = Math.max(0, Math.min(boxW, boxH) * 0.12)
+    if (gapPx > gapCap) gapPx = gapCap
+    var cellW = (boxW - gapPx * (colsN - 1)) / colsN
+    var cellH = (boxH - gapPx * (rowsN - 1)) / rowsN
+    var shrink = (root.fxNudge > 0 ? root.fxNudge : 0) * 0.08
+    var dirs = [[-1, -1], [1, -1], [-1, 1], [1, 1]]
+    var blend = root.fxBlend
+    if (blend < 0) blend = 0
+    if (blend > 1) blend = 1
+    var i = 0
+    for (var row = 0; row < rowsN; row++) {
+      for (var col = 0; col < colsN; col++) {
+        var dw = cellW * (1 - shrink)
+        var dh = cellH * (1 - shrink)
+        var dx = root.fxBoxX + col * (cellW + gapPx) + (cellW - dw) / 2
+        var dy = root.fxBoxY + row * (cellH + gapPx) + (cellH - dh) / 2
+        if (root.fxNudge > 0 && count > 1) {
+          var dir = dirs[i % 4]
+          dx += dir[0] * root.fxNudge * 10
+          dy += dir[1] * root.fxNudge * 10
+        }
+        var sx = col / colsN
+        var sy = row / rowsN
+        var sw = 1 / colsN
+        var sh = 1 / rowsN
+        if (blend < 1 && root.fromHole) {
+          ctx.globalAlpha = 1 - blend
+          paintHoleInto(ctx, root.fromHole, sx, sy, sw, sh, dx, dy, dw, dh)
+        }
+        if (blend > 0 && root.holeObj) {
+          ctx.globalAlpha = blend >= 1 && !(root.fromHole) ? 1 : blend
+          paintHoleInto(ctx, root.holeObj, sx, sy, sw, sh, dx, dy, dw, dh)
+        }
+        ctx.globalAlpha = 1
+        if (root.fxBorder > 0.04) {
+          ctx.globalAlpha = root.fxBorder > 1 ? 1 : root.fxBorder
+          ctx.strokeStyle = tone("accent")
+          ctx.lineWidth = 2
+          ctx.strokeRect(dx + 1, dy + 1, Math.max(1, dw - 2), Math.max(1, dh - 2))
+          ctx.globalAlpha = 1
+        }
+        i++
+      }
+    }
   }
 
   function farEnough(x, y, tile, birdR) {
@@ -822,6 +1136,7 @@ Item {
         { id: "shake", label: shakeOn ? "Shake on" : "Shake off" },
         { id: "mute", label: muted ? "Muted" : "Sound on" },
         { id: "weather", label: weatherOn ? "Weather: on" : "Weather: off" },
+        { id: "animations", label: animationsOn ? "Animations: on" : "Animations: off" },
         { id: "launcher", label: launcherOn ? "Add to app launcher: on" : "Add to app launcher: off" },
         { id: "resume", label: "Back" }
       ]
@@ -891,8 +1206,218 @@ Item {
     return ""
   }
 
+  function menuAnimOn() {
+    if (reduceMotion) return false
+    return animationsOn !== false
+  }
+
+  function screenHasMenu(screen, overlay) {
+    if (overlay === "pause" || overlay === "hole" || overlay === "card" || overlay === "help") return true
+    if (overlay === "settings" || overlay === "import" || overlay === "import-ask") return true
+    return !overlay && screen === "picker"
+  }
+
+  // While a card is closing, the live overlay is already gone. The ghost
+  // keeps the previous rows, title, and body for the pop.
+  function menuOverlayNow() {
+    return menuClosing ? heldOverlay : overlayName
+  }
+
+  function menuScreenNow() {
+    return menuClosing ? heldScreen : screenName
+  }
+
+  function menuRowsNow() {
+    var rows = menuClosing ? heldScroll : menuScroll
+    return rows || []
+  }
+
+  function menuPinsNow() {
+    var pins = menuClosing ? heldPin : menuPin
+    return pins || []
+  }
+
+  function applyMenuPose() {
+    if (!menuPopOn) {
+      menuScale = 1
+      menuOpacity = 1
+      return
+    }
+    var pose = menuPopDir === "out" ? MotionJs.OmaMotion.menuClose(menuPopElapsed) : MotionJs.OmaMotion.menuOpen(menuPopElapsed)
+    menuScale = pose.scale
+    menuOpacity = pose.opacity
+    if (!pose.done) return
+    menuPopOn = false
+    if (menuPopDir === "out") menuClosing = false
+    menuScale = 1
+    menuOpacity = 1
+  }
+
+  function syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport) {
+    var willMenu = screenHasMenu(screenName, overlayName)
+    var menuChanged = screenName !== prevScreen || overlayName !== prevOverlay
+    var started = false
+    if (!menuAnimOn()) {
+      menuPopOn = false
+      menuClosing = false
+      menuScale = 1
+      menuOpacity = 1
+      return
+    }
+    if (hadMenu && !willMenu) {
+      heldScroll = (menuScroll || []).slice()
+      heldPin = (menuPin || []).slice()
+      heldOverlay = prevOverlay
+      heldScreen = prevScreen
+      heldInfo = prevOverlay === "help" || prevOverlay === "card"
+      heldInfoText = prevOverlay === "card" ? prevCard : prevHelp
+      heldHoleSummary = prevHoleSummary
+      heldStatus = prevStatus || ""
+      heldImport = prevImport || ""
+      menuClosing = true
+      menuPopOn = true
+      menuPopDir = "out"
+      menuPopElapsed = 0
+      started = true
+      forceActiveFocus()
+    } else if (willMenu && (!hadMenu || menuChanged)) {
+      menuClosing = false
+      menuPopOn = true
+      menuPopDir = "in"
+      menuPopElapsed = 0
+      started = true
+    }
+    if (menuPopOn && !started) menuPopElapsed += 16
+    applyMenuPose()
+  }
+
+  function fitTileFor(c, r) {
+    if (c < 1 || r < 1) return 8
+    var availW
+    var availH
+    if (hostName === "panel") {
+      availW = Math.max(1, width - LayoutJs.OmaLayout.STAGE_INSET)
+      availH = Math.max(1, height - topBar - bottomBar)
+    } else {
+      var hud = topBar + bottomBar
+      availW = Math.max(1, width - hud)
+      availH = Math.max(1, height - hud)
+    }
+    return Math.max(4, Math.floor(Math.min(availW / c, availH / r)))
+  }
+
+  function layoutHoleFx() {
+    if (!holeMoving || !stage || stage.width < 2 || stage.height < 2) return
+    var fr = MotionJs.OmaMotion.frame(holeEffect || "pop", holeElapsed)
+    var stageW = stage.width
+    var stageH = stage.height
+    var inW = cols * tile
+    var inH = rows * tile
+    var outTile = fitTileFor(fromCols, fromRows)
+    fxOutTile = outTile
+    var outW = Math.max(1, fromCols * outTile)
+    var outH = Math.max(1, fromRows * outTile)
+    fxTiles = fr.kind === "split" || fr.kind === "retile"
+    fxCount = fr.count || 1
+    fxGap = fr.gap || 0
+    fxBlend = fr.kind === "retile" ? fr.blend : 1
+    fxNudge = fr.nudge || 0
+    fxBorder = fr.border || 0
+    if (fxTiles) {
+      fxInOpacity = 0
+      fxOutOpacity = 0
+      fxInScale = 1
+      fxOutScale = 1
+      // Tiles stay inside the fitted hole, so a tall-to-wide change does not
+      // stretch the course and then snap when the motion ends.
+      var boxW = fr.kind === "retile" ? outW + (inW - outW) * fxBlend : inW
+      var boxH = fr.kind === "retile" ? outH + (inH - outH) * fxBlend : inH
+      fxBoxW = Math.max(1, boxW)
+      fxBoxH = Math.max(1, boxH)
+      fxBoxX = (stageW - fxBoxW) / 2
+      fxBoxY = (stageH - fxBoxH) / 2
+      if (tileCanvas) tileCanvas.requestPaint()
+      return
+    }
+    var gap = Math.max(10, Math.min(18, Math.round(stageW * 0.02)))
+    fxInScale = fr.inScale
+    fxOutScale = fr.outScale
+    fxInOpacity = fr.inOpacity
+    fxOutOpacity = fr.outOpacity
+    if (fr.kind === "workspace") {
+      fxOutX = (stageW - outW) / 2 - fr.shift * stageW
+      fxInX = (stageW - inW) / 2 + (1 - fr.shift) * stageW
+    } else if (fr.kind === "scroll") {
+      var outX0 = (stageW - outW) / 2
+      var inX1 = (stageW - inW) / 2
+      var outX1 = inX1 - gap - outW
+      var inX0 = outX0 + outW + gap
+      fxOutX = outX0 + (outX1 - outX0) * fr.shift
+      fxInX = inX0 + (inX1 - inX0) * fr.shift
+    } else {
+      fxOutX = (stageW - outW) / 2
+      fxInX = (stageW - inW) / 2
+    }
+    fxOutY = (stageH - outH) / 2
+    fxInY = (stageH - inH) / 2
+    var paint = fromCols + "x" + fromRows + "@" + outTile
+    if (paint !== outPaintKey && outCanvas) {
+      outPaintKey = paint
+      outCanvas.requestPaint()
+    }
+  }
+
+  function syncHoleMotion() {
+    var tr = world && world.transition
+    if (tr && tr.fromHole && menuAnimOn()) {
+      holeEffect = tr.effect || "pop"
+      holeElapsed = tr.elapsed || 0
+      holeDur = tr.dur > 0 ? tr.dur : 1
+      fromCols = tr.fromCols || 0
+      fromRows = tr.fromRows || 0
+      fromHole = tr.fromHole
+      fromBallX = tr.ballX || 0
+      fromBallY = tr.ballY || 0
+      holeMoving = true
+      layoutHoleFx()
+      return false
+    }
+    var was = holeMoving
+    holeMoving = false
+    fxTiles = false
+    fxInOpacity = 1
+    fxInScale = 1
+    fxOutOpacity = 0
+    if (!tr) fromHole = null
+    return was
+  }
+
+  function panelBox(boxCols, boxRows, have) {
+    return LayoutJs.OmaLayout.panelContent({
+      cols: boxCols,
+      rows: boxRows,
+      haveHole: have,
+      screenW: fitScreenW,
+      screenH: fitScreenH,
+      maxW: fitCapW,
+      maxH: fitCapH,
+      frameLeft: frameLeft,
+      frameRight: frameRight,
+      frameTop: frameTop,
+      frameBottom: frameBottom
+    })
+  }
+
   function pull() {
     if (!api || !world) return
+    var prevScreen = screenName
+    var prevOverlay = overlayName
+    var hadMenu = showMenu
+    var prevHoleSummary = holeSummary
+    var prevHelp = helpBody
+    var prevCard = cardBody
+    var prevStatus = statusLine
+    var prevImport = importLine
     world.reduceMotion = root.reduceMotion
     api.tick(world, 0.016)
     var summary = api.summary(world)
@@ -922,6 +1447,7 @@ Item {
     shakeOn = summary.shake
     launcherOn = !!summary.launcher
     weatherOn = summary.weatherOn !== false
+    animationsOn = summary.animations !== false
     weatherType = summary.weather || "clear"
     weatherLabel = summary.weatherLabel || ""
     weatherPhase = summary.weatherPhase || 0
@@ -984,9 +1510,12 @@ Item {
     if (weatherMark) weatherMark.requestPaint()
     if (zoomWindMark) zoomWindMark.requestPaint()
     if (playZoomLive) placeZoomWind()
+    var snapZoom = syncHoleMotion()
+    syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport)
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
     sig += launcherOn ? "/launcher" : "/no-launcher"
     sig += weatherOn ? "/wx" : "/nowx"
+    sig += animationsOn ? "/anim" : "/noanim"
     if (screenName === "picker" && api.courseList)
       sig += "/" + api.courseList(world).length
     if (sig !== menuSig) {
@@ -1005,7 +1534,9 @@ Item {
       var launch = api.takeLauncherRequest(world)
       if (launch === "on" || launch === "off") launcherRequested(launch)
     }
-    if (active && playZoomOn && hostName !== "panel" && screenName === "play") {
+    if (snapZoom && playZoomOn && hostName !== "panel" && screenName === "play") {
+      refreshPlayCamera(true)
+    } else if (active && playZoomOn && hostName !== "panel" && screenName === "play" && !holeMoving) {
       playPointerQuiet += 16
       refreshPlayCamera(false)
     }
@@ -1091,7 +1622,7 @@ Item {
 
   function helpFor(screen, overlay) {
     if (overlay === "settings")
-      return "Settings\nEnter toggles the focused row. Esc goes back.\nWeather is on until you turn it off. Off plays every hole in the clear.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
+      return "Settings\nEnter toggles the focused row. Esc goes back.\nWeather is on until you turn it off. Off plays every hole in the clear.\nAnimations is on until you turn it off. Off skips hole transitions and menu pops.\nReduced motion skips them too.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
@@ -1122,6 +1653,7 @@ Item {
     else if (id === "mute") api.toggleMute(world)
     else if (id === "shake") api.toggleShake(world)
     else if (id === "weather") api.toggleWeather(world)
+    else if (id === "animations") api.toggleAnimations(world)
     else if (id === "launcher") api.toggleLauncher(world)
     else if (id === "card") api.setOverlay(world, "card")
     else if (id === "window") surfaceRequested("window")
@@ -1155,7 +1687,7 @@ Item {
       for (var i = 0; i < kids.length; i++) {
         var child = kids[i]
         if (!child || child.visible === false) continue
-        if (child.objectName === "focus" || child.objectName === "line") items.push(child)
+        if ((child.objectName === "focus" || child.objectName === "line") && !child.menuGhost) items.push(child)
         walk(child)
       }
       if (node.contentItem && node.contentItem !== node) walk(node.contentItem)
@@ -1702,19 +2234,30 @@ Item {
       id: layer
       width: root.cols * root.tile
       height: root.rows * root.tile
-      transformOrigin: Item.TopLeft
+      transformOrigin: (root.holeMoving && root.holeEffect === "pop") ? Item.Center : Item.TopLeft
+      opacity: root.holeMoving ? root.fxInOpacity : 1
       // Terrain inspect wins while it is open. Play zoom comes back when it closes.
-      scale: root.terrainOn ? root.inspectZoom : (root.playZoomLive ? root.playZoom : 1)
+      // A hole change owns the transform until that motion ends.
+      scale: {
+        if (root.holeMoving && !root.fxTiles) return root.fxInScale
+        if (root.terrainOn) return root.inspectZoom
+        if (root.playZoomLive) return root.playZoom
+        return 1
+      }
       x: {
+        if (root.holeMoving && !root.fxTiles) return root.fxInX
         if (root.terrainOn)
           return stage.width / 2 - root.inspectX * root.tile * scale
         if (root.playZoomLive) return root.playLayerX
         var shake = root.shakeOn ? Math.sin(root.trauma * 40) * 5 * root.trauma : 0
         return (stage.width - width) / 2 + shake
       }
-      y: root.terrainOn
-         ? stage.height / 2 - root.inspectY * root.tile * scale
-         : (root.playZoomLive ? root.playLayerY : (stage.height - height) / 2)
+      y: {
+        if (root.holeMoving && !root.fxTiles) return root.fxInY
+        if (root.terrainOn) return stage.height / 2 - root.inspectY * root.tile * scale
+        if (root.playZoomLive) return root.playLayerY
+        return (stage.height - height) / 2
+      }
 
       Canvas {
         id: canvas
@@ -1723,155 +2266,7 @@ Item {
           var ctx = getContext("2d")
           if (!ctx) return
           ctx.reset()
-          var hole = root.holeObj
-          var tile = root.tile
-          var pal = root.colors || {}
-          if (pal.void) {
-            ctx.fillStyle = pal.void
-            ctx.fillRect(0, 0, width, height)
-          }
-          if (!hole || !hole.surfaces) return
-          var shade = PaletteJs.OmaPalette.shade
-          var cols = hole.cols
-          var rows = hole.rows
-          function heightAt(col, row) {
-            if (!hole.heights || col < 0 || row < 0 || col >= cols || row >= rows) return 0
-            var hv = hole.heights[row * cols + col]
-            return hv || 0
-          }
-          var hMin = 0
-          var hMax = 0
-          var haveH = false
-          if (hole.heights) {
-            for (var hi = 0; hi < hole.heights.length; hi++) {
-              var sample = hole.heights[hi] || 0
-              if (!haveH) { hMin = sample; hMax = sample; haveH = true }
-              else {
-                if (sample < hMin) hMin = sample
-                if (sample > hMax) hMax = sample
-              }
-            }
-          }
-          var hSpan = Math.max(0.2, hMax - hMin)
-          for (var r = 0; r < rows; r++) {
-            for (var c = 0; c < cols; c++) {
-              var surf = hole.surfaces[r * cols + c]
-              var h = heightAt(c, r)
-              var base = pal.rough
-              var alt = base
-              if (surf === "green") {
-                base = pal.turf
-                alt = pal.turfAlt || base
-              } else if (surf === "fairway") {
-                base = pal.fairway
-                alt = pal.fairwayAlt || base
-              } else if (surf === "sand") {
-                base = pal.sand
-                alt = base
-              } else if (surf === "water") {
-                base = pal.water
-                alt = base
-              } else if (surf === "wall") {
-                base = pal.wall
-                alt = base
-              } else if (surf === "void") {
-                base = pal.void
-                alt = base
-              }
-              var color = ((c + r) % 2 === 0) ? base : alt
-              if (!color) continue
-              var lift = haveH ? ((h - hMin) / hSpan - 0.5) * (root.terrainOn ? 10 : (root.playZoomLive ? 7 : 4)) : 0
-              try { color = shade(color, lift) } catch (e) {}
-              var x = c * tile
-              var y = r * tile
-              ctx.fillStyle = color
-              ctx.fillRect(x, y, tile + 0.5, tile + 0.5)
-              // Downhill edge is darker, uphill edge is lighter. Terrain view
-              // uses a wider band plus contour lines so the slope reads clearly.
-              var west = h - heightAt(c - 1, r)
-              var north = h - heightAt(c, r - 1)
-              var mag = root.terrainOn ? 3.2 : (root.playZoomLive ? 2.15 : 1.3)
-              var strip = Math.max(2, tile * (root.terrainOn ? 0.34 : (root.playZoomLive ? 0.28 : 0.22)))
-              function edge(delta, x0, y0, w0, h0) {
-                if (delta > 0.03) {
-                  try { ctx.fillStyle = shade(color, -mag) } catch (e4) { return }
-                  ctx.fillRect(x0, y0, w0, h0)
-                } else if (delta < -0.03) {
-                  try { ctx.fillStyle = shade(color, mag * 0.65) } catch (e5) { return }
-                  ctx.fillRect(x0, y0, w0, h0)
-                }
-              }
-              edge(west, x, y, strip, tile + 0.5)
-              edge(north, x, y, tile + 0.5, strip)
-              if (root.terrainOn || root.playZoomLive) {
-                var step = root.terrainOn ? 0.35 : 0.55
-                var band = Math.floor((h - hMin) / step)
-                var bandE = Math.floor((heightAt(c + 1, r) - hMin) / step)
-                var bandS = Math.floor((heightAt(c, r + 1) - hMin) / step)
-                var depth = root.terrainOn ? -6 : -3.4
-                try { ctx.strokeStyle = shade(color, depth) } catch (e6) { ctx.strokeStyle = pal.shadow || color }
-                ctx.lineWidth = Math.max(1, tile * (root.terrainOn ? 0.07 : 0.04))
-                ctx.beginPath()
-                if (band !== bandE) {
-                  ctx.moveTo(x + tile, y)
-                  ctx.lineTo(x + tile, y + tile)
-                }
-                if (band !== bandS) {
-                  ctx.moveTo(x, y + tile)
-                  ctx.lineTo(x + tile, y + tile)
-                }
-                ctx.stroke()
-              }
-              if (root.playZoomLive && surf !== "void" && surf !== "wall" && surf !== "water" && ((c * 3 + r * 5) % 4) === 0) {
-                var hL = heightAt(c - 1, r)
-                var hR = heightAt(c + 1, r)
-                var hU = heightAt(c, r - 1)
-                var hD = heightAt(c, r + 1)
-                root.paintChevron(ctx, x, y, tile, hL - hR, hU - hD, pal)
-              }
-              if (surf === "sand" && pal.sand) {
-                var rake = pal.shadow || color
-                try { rake = shade(pal.sand, h - 1.2) } catch (e2) {}
-                ctx.strokeStyle = rake
-                ctx.lineWidth = 1
-                ctx.beginPath()
-                for (var k = 1; k <= 3; k++) {
-                  var yy = y + (tile * k) / 4
-                  ctx.moveTo(x + 2, yy)
-                  ctx.lineTo(x + tile - 2, yy)
-                }
-                ctx.stroke()
-              } else if (surf === "water" && pal.waterHi) {
-                ctx.strokeStyle = pal.waterHi
-                ctx.beginPath()
-                ctx.arc(x + tile * 0.45, y + tile * 0.42, Math.max(1, tile * 0.18), 0, Math.PI)
-                ctx.stroke()
-              } else if (surf === "wall" && pal.wallSide) {
-                var inset = Math.max(1, tile * 0.14)
-                var side = pal.wallSide
-                try { side = shade(pal.wallSide, h) } catch (e3) {}
-                ctx.fillStyle = side
-                ctx.fillRect(x + inset, y + inset, tile - inset * 2, tile - inset * 2)
-                ctx.strokeStyle = pal.shadow || side
-                ctx.beginPath()
-                ctx.moveTo(x + inset, y + tile * 0.46)
-                ctx.lineTo(x + tile - inset, y + tile * 0.46)
-                ctx.stroke()
-              }
-            }
-          }
-          if (root.ornamentMill && hole.cup && pal.pole && pal.flag) {
-            var mx = hole.cup.x * tile
-            var my = hole.cup.y * tile - tile * 0.85
-            ctx.fillStyle = pal.pole
-            ctx.fillRect(mx - Math.max(1, tile * 0.04), my, Math.max(2, tile * 0.08), tile * 0.7)
-            ctx.fillStyle = pal.flag
-            ctx.beginPath()
-            ctx.moveTo(mx, my)
-            ctx.lineTo(mx + tile * 0.42, my + tile * 0.16)
-            ctx.lineTo(mx, my + tile * 0.32)
-            ctx.fill()
-          }
+          root.paintCourse(ctx, root.holeObj, root.tile, width, height, root.terrainOn, root.playZoomLive)
         }
       }
 
@@ -2074,13 +2469,14 @@ Item {
       onPressed: function(mouse) {
         root.forceActiveFocus()
         root.notePointer(mouse.x, mouse.y)
-        if (root.overlayName || root.showMenu) return
+        if (root.overlayName || root.showMenu || root.menuClosing) return
         if (root.screenName === "editor") {
           if (!root.allowEditor) return
           var cell = localCell(mouse.x, mouse.y)
           if (root.api) root.api.editorPointer(root.world, cell.c, cell.r, true)
           return
         }
+        if (root.world && root.world.transition) return
         dragging = true
         root.playDragging = !root.terrainOn
         lastX = mouse.x
@@ -2088,7 +2484,7 @@ Item {
       }
       onPositionChanged: function(mouse) {
         root.notePointer(mouse.x, mouse.y)
-        if (root.overlayName || root.showMenu) return
+        if (root.overlayName || root.showMenu || root.menuClosing) return
         if (root.screenName === "editor") {
           if (!root.allowEditor) return
           var cell = localCell(mouse.x, mouse.y)
@@ -2096,6 +2492,7 @@ Item {
             root.api.editorPointer(root.world, cell.c, cell.r, false)
           return
         }
+        if (root.world && root.world.transition) return
         if (!dragging || !root.api) return
         if (root.terrainOn) {
           var scale = layer.scale > 0 ? layer.scale : 1
@@ -2129,6 +2526,38 @@ Item {
           root.stepPlayZoom(wheel.angleDelta.y > 0 ? LayoutJs.OmaLayout.ZOOM_STEP : -LayoutJs.OmaLayout.ZOOM_STEP)
           wheel.accepted = true
         }
+      }
+    }
+
+    Canvas {
+      id: outCanvas
+      visible: root.holeMoving && !root.fxTiles && root.fxOutOpacity > 0.02 && root.fromCols > 0
+      width: Math.max(1, root.fromCols * root.fxOutTile)
+      height: Math.max(1, root.fromRows * root.fxOutTile)
+      x: root.fxOutX
+      y: root.fxOutY
+      scale: root.fxOutScale
+      opacity: root.fxOutOpacity
+      transformOrigin: root.holeEffect === "pop" ? Item.Center : Item.TopLeft
+      onPaint: {
+        var ctx = getContext("2d")
+        if (!ctx) return
+        ctx.reset()
+        root.paintSnapshot(ctx, root.fromHole, root.fxOutTile, root.fromBallX, root.fromBallY)
+      }
+      onWidthChanged: requestPaint()
+      onVisibleChanged: if (visible) requestPaint()
+    }
+
+    Canvas {
+      id: tileCanvas
+      anchors.fill: parent
+      visible: root.holeMoving && root.fxTiles
+      onPaint: {
+        var ctx = getContext("2d")
+        if (!ctx) return
+        ctx.reset()
+        root.paintTiled(ctx, width, height)
       }
     }
   }
@@ -2381,13 +2810,13 @@ Item {
 
   Item {
     id: menuLayer
-    visible: root.showMenu
+    visible: root.showMenu || root.menuClosing
     anchors.fill: parent
 
     Rectangle {
       anchors.fill: parent
       color: root.tone("shadow")
-      opacity: 0.72
+      opacity: 0.72 * root.menuOpacity
     }
 
     MouseArea {
@@ -2399,11 +2828,14 @@ Item {
       id: menuCard
       objectName: "menuCard"
       anchors.centerIn: parent
+      scale: root.menuScale
+      opacity: root.menuOpacity
+      transformOrigin: Item.Center
       width: Math.min(parent.width - 28, 460)
       // Row height is estimated so the card size does not depend on the
       // list viewport. A short list fits. A long list scrolls inside the card.
-      readonly property bool infoOn: root.overlayName === "help" || root.overlayName === "card"
-      readonly property int scrollCount: root.menuScroll ? root.menuScroll.length : 0
+      readonly property bool infoOn: root.menuOverlayNow() === "help" || root.menuOverlayNow() === "card"
+      readonly property int scrollCount: root.menuRowsNow().length
       readonly property real scrollEst: scrollCount > 0 ? scrollCount * 48 : 0
       readonly property real infoEst: infoOn ? infoText.implicitHeight : 0
       readonly property real pinEst: pinCol.implicitHeight
@@ -2431,7 +2863,7 @@ Item {
         Item {
           id: titleMarkBox
           width: parent.width
-          height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + titleWord.implicitHeight + 6 : 0
+          height: (root.menuScreenNow() === "picker" && root.menuOverlayNow() === "") ? titleLogo.implicitHeight + titleWord.implicitHeight + 6 : 0
           visible: height > 0
           LogoGlyph {
             id: titleLogo
@@ -2461,10 +2893,21 @@ Item {
 
         Text {
           width: parent.width
-          text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? (root.holeSummary || root.holeWord) : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" || root.overlayName === "import-ask" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
+          text: {
+            var ov = root.menuOverlayNow()
+            var sc = root.menuScreenNow()
+            if (ov === "help") return "Keys"
+            if (ov === "card") return "Scorecard"
+            if (ov === "hole") return root.menuClosing ? (root.heldHoleSummary || root.holeWord) : (root.holeSummary || root.holeWord)
+            if (ov === "pause") return "Paused"
+            if (ov === "settings") return "Settings"
+            if (ov === "import" || ov === "import-ask") return "Import"
+            if (sc === "picker") return "Courses"
+            return "OmaPutt"
+          }
           color: root.tone("text")
           font.family: root.fontFamily
-          font.pixelSize: root.overlayName === "hole" ? Math.max(15, Math.min(18, root.hudText)) : Math.max(16, Math.min(22, root.hudText))
+          font.pixelSize: root.menuOverlayNow() === "hole" ? Math.max(15, Math.min(18, root.hudText)) : Math.max(16, Math.min(22, root.hudText))
           font.bold: true
           wrapMode: Text.WordWrap
           textFormat: Text.PlainText
@@ -2472,8 +2915,8 @@ Item {
 
         Text {
           width: parent.width
-          visible: root.overlayName === "settings" && root.statusLine !== ""
-          text: root.statusLine
+          visible: root.menuOverlayNow() === "settings" && (root.menuClosing ? root.heldStatus : root.statusLine) !== ""
+          text: root.menuClosing ? root.heldStatus : root.statusLine
           color: root.tone("text")
           font.family: root.fontFamily
           font.pixelSize: Math.max(13, Math.min(16, root.hudText))
@@ -2483,8 +2926,8 @@ Item {
 
         Text {
           width: parent.width
-          visible: root.overlayName === "import" && root.importLine !== ""
-          text: root.importLine
+          visible: root.menuOverlayNow() === "import" && (root.menuClosing ? root.heldImport : root.importLine) !== ""
+          text: root.menuClosing ? root.heldImport : root.importLine
           color: root.tone("text")
           font.family: root.fontFamily
           font.pixelSize: Math.max(13, Math.min(16, root.hudText))
@@ -2494,7 +2937,7 @@ Item {
 
         Text {
           width: parent.width
-          visible: root.overlayName === "import-ask"
+          visible: root.menuOverlayNow() === "import-ask"
           text: "This course is not saved. Import keeps it in the editor and does not write it."
           color: root.tone("text")
           font.family: root.fontFamily
@@ -2522,7 +2965,7 @@ Item {
         Text {
           id: infoText
           width: infoFlick.width
-          text: root.overlayName === "card" ? root.cardBody : root.helpBody
+          text: root.menuClosing ? root.heldInfoText : (root.overlayName === "card" ? root.cardBody : root.helpBody)
           color: root.tone("text")
           font.family: root.fontFamily
           font.pixelSize: Math.max(13, Math.min(16, root.hudText))
@@ -2546,7 +2989,7 @@ Item {
         keyNavigationEnabled: false
         boundsBehavior: Flickable.StopAtBounds
         height: menuCard.scrollCount > 0 ? menuCard.body : 0
-        model: root.menuScroll
+        model: root.menuRowsNow()
         spacing: 4
         cacheBuffer: 240
         delegate: FocusButton {
@@ -2556,6 +2999,7 @@ Item {
           label: modelData.label
           menuId: modelData.id
           menuPos: index
+          menuGhost: root.menuClosing
           arrowsMove: true
           fill: modelData.id === "next" ? root.tone("button") : root.tone("panel")
           ink: modelData.id === "next" ? root.tone("buttonText") : root.tone("text")
@@ -2564,7 +3008,7 @@ Item {
           fontFamily: root.fontFamily
           fontPixelSize: Math.max(14, Math.min(18, root.hudText))
           onMoveRequested: function(dir) { root.focusMenuStep(dir) }
-          onActivated: root.act(modelData.id)
+          onActivated: if (!root.menuClosing) root.act(modelData.id)
         }
       }
 
@@ -2577,17 +3021,18 @@ Item {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 14
         spacing: 4
-        visible: root.menuPin && root.menuPin.length > 0
+        visible: root.menuPinsNow().length > 0
         Repeater {
           id: pinRep
-          model: root.menuPin
+          model: root.menuPinsNow()
           FocusButton {
             required property var modelData
             required property int index
             width: pinCol.width
             label: modelData.label
             menuId: modelData.id
-            menuPos: (root.menuScroll ? root.menuScroll.length : 0) + index
+            menuPos: root.menuRowsNow().length + index
+            menuGhost: root.menuClosing
             arrowsMove: true
             fill: root.tone("panel")
             ink: root.tone("text")
@@ -2596,7 +3041,7 @@ Item {
             fontFamily: root.fontFamily
             fontPixelSize: Math.max(14, Math.min(18, root.hudText))
             onMoveRequested: function(dir) { root.focusMenuStep(dir) }
-            onActivated: root.act(modelData.id)
+            onActivated: if (!root.menuClosing) root.act(modelData.id)
           }
         }
       }

@@ -23,13 +23,15 @@ Rectangle {
   property string menuId: ""
   property int menuPos: -1
   property bool arrowsMove: false
+  // A closing card keeps its rows on screen for the pop, but they are not controls.
+  property bool menuGhost: false
 
   objectName: "focus"
+  activeFocusOnTab: !menuGhost
   implicitWidth: Math.max(64, labelText.implicitWidth + 28)
   implicitHeight: Math.max(40, labelText.implicitHeight + 20)
   radius: 8
   color: "transparent"
-  activeFocusOnTab: true
 
   Rectangle {
     id: face
@@ -68,11 +70,15 @@ Rectangle {
 
   MouseArea {
     anchors.fill: parent
-    onClicked: root.activated()
+    onClicked: if (!root.menuGhost) root.activated()
   }
 
   function onKey(event) {
     if (!event) return
+    if (root.menuGhost) {
+      event.accepted = false
+      return
+    }
     var aimKey = event.key === Qt.Key_Space || event.key === Qt.Key_Left || event.key === Qt.Key_Right
                  || event.key === Qt.Key_Up || event.key === Qt.Key_Down
                  || event.key === Qt.Key_A || event.key === Qt.Key_D

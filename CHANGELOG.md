@@ -22,3 +22,4 @@
 - Zoomed play shows stronger slope shading, contour lines, and downhill marks, plus wind drifting across the green and a larger wind arrow at the edge of the view.
 - Each hole can roll weather for the round. Most holes stay clear. Rain shortens the roll a little, storms add gusts, gusty wind runs stronger, and fog hides the far aim line. Settings includes Weather, on by default. Off keeps every hole clear. The HUD names the condition next to the wind. Rarely, something stranger falls on the green.
 - Raining penguins are bigger and more lively. When sound is on, a quiet honk plays now and then.
+- Hole changes play a short desktop-style transition, and menus and cards pop open and closed the same way. Settings includes Animations, on by default. Reduced motion, or Animations off, skips both.
