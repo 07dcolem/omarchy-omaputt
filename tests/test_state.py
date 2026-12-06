@@ -698,5 +698,83 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
+    def test_scores_v1_and_v2_round_trip(self):
+        v1 = b'{"version":1,"best":{"builtin-hyprlinks":{"total":28,"holes":{"h1":2}}}}'
+        rc, out, err = invoke(["state.py", "write", "scores"], self.home, v1)
+        self.assertEqual(rc, 0, err)
+        path = self.leaf / "scores.json"
+        self.assertEqual(path.read_bytes(), v1)
+        self.assertEqual(mode_of(path), 0o600)
+        rc, out, err = invoke(["state.py", "read", "scores"], self.home)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, v1)
+        v2 = b'{"version":2,"best":{"ok-course":{"total":null,"holes":{"h2":4}}}}'
+        rc, out, err = invoke(["state.py", "write", "scores"], self.home, v2)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(path.read_bytes(), v2)
+        self.assertEqual(mode_of(path), 0o600)
+
+    def test_scores_reject_bad_shape_and_other_versions(self):
+        path = self.leaf / "scores.json"
+        bad = [
+            b'{"version":3,"best":{}}',
+            b'{"version":true,"best":{}}',
+            b'{"version":1}',
+            b'{"version":2,"best":[]}',
+            b'{"version":2,"best":{"BAD":{"total":1,"holes":{}}}}',
+            b'{"version":2,"best":{"ok":{"total":1000,"holes":{}}}}',
+            b'{"version":2,"best":{"ok":{"total":1,"holes":{"h":100}}}}',
+            b'{"version":2,"best":{"ok":{"total":1,"holes":{"h":true}}}}',
+        ]
+        holes = ",".join('"h%d":1' % i for i in range(19))
+        bad.append(('{"version":2,"best":{"ok":{"total":1,"holes":{%s}}}}' % holes).encode())
+        for payload in bad:
+            rc, out, err = invoke(["state.py", "write", "scores"], self.home, payload)
+            self.assertNotEqual(rc, 0, payload)
+            self.assertFalse(path.exists(), payload)
+        rc, out, err = invoke(["state.py", "write", "settings"], self.home, b'{"version":2}')
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.leaf / "settings.json").exists())
+        rc, out, err = invoke(["state.py", "write", "index"], self.home, b'{"version":2,"courses":{},"exports":{}}')
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.leaf / "index.json").exists())
+        rc, out, err = invoke(["state.py", "write", "settings"], self.home, b'{"version":1,"muted":true}')
+        self.assertEqual(rc, 0, err)
+
+    def test_copy_argv_and_fail_closed(self):
+        self.assertEqual(
+            STATE.COPY_ARGV,
+            ("/usr/bin/timeout", "-k", "1", "3", "/usr/bin/wl-copy", "--sensitive"),
+        )
+        real_popen = STATE.subprocess.Popen
+
+        def refuse_spawn(*args, **kwargs):
+            raise AssertionError("spawned")
+
+        STATE.subprocess.Popen = refuse_spawn
+        try:
+            rc, out, err = invoke(["state.py", "copy"], self.home, b"x" * (STATE.MAX_CLIP + 1))
+        finally:
+            STATE.subprocess.Popen = real_popen
+        self.assertEqual(rc, 3)
+        self.assertIn("OVERSIZE", err)
+        real_isfile = STATE.os.path.isfile
+
+        def hide_copy(path):
+            if path == "/usr/bin/wl-copy":
+                return False
+            return real_isfile(path)
+
+        STATE.os.path.isfile = hide_copy
+        STATE.subprocess.Popen = refuse_spawn
+        try:
+            rc, out, err = invoke(["state.py", "copy"], self.home, b"{}")
+        finally:
+            STATE.os.path.isfile = real_isfile
+            STATE.subprocess.Popen = real_popen
+        self.assertEqual(rc, 3)
+        self.assertIn("MISSING", err)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Write the seven OmaPutt effects as deterministic 16-bit mono WAVs.
+"""Write the eight OmaPutt effects as deterministic 16-bit mono WAVs.
 
-Recipes follow the original synthesized set: putt, wall, sand, splash, cup, tick, honk.
+Recipes follow the original synthesized set: putt, wall, sand, splash, cup, tick, honk, cheer.
 Noise comes from a fixed LCG, not the process random source. Run from the repo:
 
     /usr/bin/python3 tools/build-sfx.py
@@ -153,6 +153,24 @@ def build():
         print(path.name, path.stat().st_size)
     honk_path = write_wav("honk.wav", honk, 0.34)
     print(honk_path.name, honk_path.stat().st_size)
+
+    # Short original sting. Two rising sines and a tiny noise tick. Not the cup chime.
+    cheer_n = int(RATE * 0.18)
+    cheer_noise = lcg(41)
+    cheer = []
+    phase = 0.0
+    phase2 = 0.0
+    for i in range(cheer_n):
+        t = i / RATE
+        freq = 660 + (990 - 660) * min(1.0, t / 0.12)
+        phase += 2.0 * math.pi * freq / RATE
+        phase2 += 2.0 * math.pi * (freq * 1.5) / RATE
+        sample = 0.62 * math.sin(phase) + 0.22 * math.sin(phase2)
+        if t < 0.01:
+            sample += 0.16 * cheer_noise()
+        cheer.append(sample * 0.4 * env(i, cheer_n, 0.004, 0.05))
+    cheer_path = write_wav("cheer.wav", cheer, 0.4)
+    print(cheer_path.name, cheer_path.stat().st_size)
 
 
 if __name__ == "__main__":

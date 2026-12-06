@@ -71,6 +71,7 @@ Item {
       onCloseRequested: if (root.service) root.service.close()
       onSurfaceRequested: function(name) { if (root.service) root.service.showSurface(name) }
       onExportRequested: if (root.service) root.service.exportCourse()
+      onCopyRequested: function(id) { if (root.service) root.service.copyCourse(id) }
       onClipboardRequested: if (root.service) root.service.importClipboard()
       onInboxRequested: function(name) { if (root.service) root.service.readInbox(name) }
       onInboxRefresh: if (root.service) root.service.refreshInbox()

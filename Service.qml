@@ -538,7 +538,10 @@ Item {
       return
     }
     if (kind === "copy") {
+      var copyErr = errBuf || ""
       if (code === 0) bumpStatus("Copied the course.")
+      else if (copyErr.indexOf("MISSING") >= 0) bumpStatus("Could not copy the course. wl-copy is missing.")
+      else if (copyErr.indexOf("TIMEOUT") >= 0) bumpStatus("Could not copy the course. It timed out.")
       else bumpStatus("Could not copy the course.")
       return
     }
@@ -644,6 +647,29 @@ Item {
     enqueue({ op: "copy", kind: "copy", body: json })
     var id = String(world.course.id || "")
     if (idOk(id)) enqueue({ op: "write-export", arg: id, kind: "export", body: json, courseId: id })
+  }
+
+  function courseById(id) {
+    if (!id) return null
+    var builtin = Courses.OmaCourses.byId(id)
+    if (builtin) return builtin
+    var customs = world && world.customs ? world.customs : []
+    for (var i = 0; i < customs.length; i++) {
+      if (customs[i] && customs[i].id === id) return customs[i]
+    }
+    if (world && world.course && world.course.id === id) return world.course
+    return null
+  }
+
+  // Clipboard only. Export still writes a file as well.
+  function copyCourse(id) {
+    var course = courseById(id)
+    var json = course ? canonical(course) : ""
+    if (!json || json.length > 240000) {
+      bumpStatus("Could not copy the course.")
+      return
+    }
+    enqueue({ op: "copy", kind: "copy", body: json })
   }
 
   function flushSave() {
@@ -887,6 +913,7 @@ Item {
       onCloseRequested: root.close()
       onSurfaceRequested: function(name) { root.showSurface(name) }
       onExportRequested: root.exportCourse()
+      onCopyRequested: function(id) { root.copyCourse(id) }
       onClipboardRequested: root.importClipboard()
       onInboxRequested: function(name) { root.readInbox(name) }
       onInboxRefresh: root.refreshInbox()

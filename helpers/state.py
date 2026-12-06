@@ -14,6 +14,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pwd
 import re
@@ -27,6 +28,9 @@ MAX_COURSE = 240000
 MAX_SMALL = 262144
 MAX_THEME = 65536
 MAX_CLIP = 240000
+# Clipboard copy is this argv only. No PATH lookup and no stand-in binary.
+COPY_ARGV = ("/usr/bin/timeout", "-k", "1", "3", "/usr/bin/wl-copy", "--sensitive")
+SCORE_ID_RE = re.compile(r"[a-z0-9-]{1,40}")
 MAX_COURSES = 100
 MAX_INBOX = 50
 ID_RE = re.compile(r"[a-z0-9]{12}")
@@ -347,6 +351,52 @@ def op_read_small(root, which):
     return 0
 
 
+def _finite_in(value, limit):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not math.isfinite(value):
+        return False
+    return 0 <= value < limit
+
+
+def _scores_doc_ok(doc):
+    """Version 1 and 2 share one best map. Reject anything outside the clamps."""
+    best = doc.get("best")
+    if not isinstance(best, dict) or len(best) > 200:
+        return False
+    for cid, row in best.items():
+        if not isinstance(cid, str) or SCORE_ID_RE.fullmatch(cid) is None:
+            return False
+        if not isinstance(row, dict):
+            return False
+        total = row.get("total", None)
+        if total is not None and not _finite_in(total, 1000):
+            return False
+        holes = row.get("holes", {})
+        if holes is None:
+            holes = {}
+        if not isinstance(holes, dict) or len(holes) > 18:
+            return False
+        for hk, strokes in holes.items():
+            if not isinstance(hk, str) or len(hk) > 40:
+                return False
+            if not _finite_in(strokes, 100):
+                return False
+    return True
+
+
+def _small_version_ok(which, doc):
+    if not isinstance(doc, dict):
+        return False
+    version = doc.get("version")
+    # bool is a subclass of int. True must not pass as version 1.
+    if isinstance(version, bool) or not isinstance(version, int):
+        return False
+    if which == "scores":
+        return version in (1, 2) and _scores_doc_ok(doc)
+    return version == 1
+
+
 def op_write_small(root, which):
     name = SMALL_NAME.get(which)
     if not name:
@@ -356,7 +406,7 @@ def op_write_small(root, which):
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return 3
-    if not isinstance(doc, dict) or doc.get("version") != 1:
+    if not _small_version_ok(which, doc):
         return 3
     dfd = plugin_dir(root)
     lock = open_lock(dfd)
@@ -791,28 +841,105 @@ def op_paste(wl_paste="/usr/bin/wl-paste"):
     return 0
 
 
+def _regular_or_link(path):
+    if path != "/usr/bin/timeout" and path != "/usr/bin/wl-copy":
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        return False
+    return os.path.isfile(path)
+
+
+def _drain_stderr(proc):
+    if not proc.stderr:
+        return
+    try:
+        os.read(proc.stderr.fileno(), 4096)
+    except (BlockingIOError, OSError):
+        return
+
+
 def op_copy():
+    """Copy stdin to the clipboard. Fixed argv, own process group, hard stop."""
     data = _read_stdin(MAX_CLIP)
     global _CHILD
     if _STOP:
         return 130
+    if not _regular_or_link("/usr/bin/timeout") or not _regular_or_link("/usr/bin/wl-copy"):
+        sys.stderr.write("MISSING\n")
+        return 3
     proc = subprocess.Popen(
-        ["/usr/bin/timeout", "-k", "1", "3", "/usr/bin/wl-copy", "--sensitive"],
+        list(COPY_ARGV),
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
     _CHILD = proc
+    rc = 3
     try:
-        proc.stdin.write(data)
-        proc.stdin.close()
-        rc = proc.wait(timeout=4)
+        os.set_blocking(proc.stdin.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+        view = memoryview(data)
+        sent = 0
+        polls = 0
+        while proc.poll() is None:
+            if _STOP:
+                proc.terminate()
+                sys.stderr.write("REFUSED\n")
+                return 3
+            if polls >= 100:
+                proc.kill()
+                sys.stderr.write("TIMEOUT\n")
+                return 3
+            if sent >= len(view) and proc.stdin and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            writable = []
+            if sent < len(view) and proc.stdin and not proc.stdin.closed:
+                _, writable, _ = select.select([], [proc.stdin], [], 0.05)
+            else:
+                select.select([], [], [], 0.05)
+            polls += 1
+            _drain_stderr(proc)
+            if not writable or sent >= len(view):
+                continue
+            try:
+                wrote = os.write(proc.stdin.fileno(), view[sent:])
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if wrote:
+                sent += wrote
+        rc = proc.returncode if proc.returncode is not None else proc.wait(timeout=1)
     except Exception:
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
+        sys.stderr.write("REFUSED\n")
         return 3
     finally:
         _CHILD = None
-    return 0 if rc == 0 else 3
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+        for pipe in (proc.stdin, proc.stderr):
+            try:
+                if pipe and not pipe.closed:
+                    pipe.close()
+            except OSError:
+                pass
+    if rc == 0:
+        return 0
+    sys.stderr.write("TIMEOUT\n" if _timed_out(rc) else "REFUSED\n")
+    return 3
 
 
 MAX_ICON = 262144

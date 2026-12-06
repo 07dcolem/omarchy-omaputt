@@ -87,7 +87,7 @@ omarchy-shell io.github.07dcolem.omaputt close
 | `+` / `-` or the wheel | When play zoom is on, change it from 1.5× to 3×. In terrain view, zoom the terrain. |
 | M | Mute or unmute. The HUD shows Muted while sound is off. |
 | P | Pause menu. |
-| Esc | Leave zoom first, then close the top overlay, then the surface. |
+| Esc | Leave zoom first, then close the top overlay, then the surface. In practice, the last Esc leaves practice. |
 | ? or F1 | Key help for the current screen. |
 | F | Cycle panel, window, full screen. |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open the panel, the window, or full screen. |
@@ -96,7 +96,9 @@ omarchy-shell io.github.07dcolem.omaputt close
 
 Tab and Shift+Tab move focus. Arrow keys move within a list. Enter or Space activates the focused control. The focus ring uses the theme palette and stays at least 3:1 against its background.
 
-The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. Those menus and cards pop open and closed with the same window motion as the desktop. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. Zoomed play uses a lighter version of that slope drawing, plus small downhill marks, streaks that drift with the wind, and a wind arrow at the edge of the view. The hole-done card shows strokes, par, and the score word.
+The course picker, pause menu, scorecard, settings, import list, records, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. Practice, Records, and Copy course follow the courses on that list. Copy course is in the window and full screen. Those menus and cards pop open and closed with the same window motion as the desktop. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. Zoomed play uses a lighter version of that slope drawing, plus small downhill marks, streaks that drift with the wind, and a wind arrow at the edge of the view. The hole-done card shows strokes, par, and the score word.
+
+The scorecard lists each hole's strokes, par, and plus or minus, then the round against the course par. A new best is marked on the total and on any hole that just beat its best. Records lists every course's best total, with the difference from par when it is known, and each hole's best. Practice, from the course list, plays one hole over again. The HUD says Practice. R retries that hole. Esc, or Leave practice, returns to the course list without a scorecard. Practice stays clear and does not change bests. A hole in one, an eagle or better, and a new best round show a short banner. Confetti and a sound play with it. Reduced motion keeps the banner only. Mute keeps the banner and skips the sound. Practice can celebrate a hole, and it does not claim a personal best.
 
 Moving to the next hole plays one short transition, about half a second: a pop, a sideways scroll, a split into tiles, a retile, or a workspace slide. The panel, the window, and full screen all use it. The field still meets the panel edges when the motion ends, including when the next hole is a different shape. Play zoom stays at the level you set and comes back when the new hole is ready. **Animations** in Settings is on until you turn it off. Reduced motion, or Animations off, changes the hole and the menus immediately.
 
@@ -170,14 +172,14 @@ A course is JSON, schema version 1:
 
 The tee and the cup must sit on a playable tile (green, fairway, rough, or sand). Error text is a short fixed sentence and does not repeat the file. Saved courses are written back from the parsed object. File names are generated ids of 12 letters or digits, never taken from the course name.
 
-Export copies that JSON to the clipboard, or writes it under `~/.local/state/omarchy/omaputt/export/`.
+Export copies that JSON to the clipboard, or writes it under `~/.local/state/omarchy/omaputt/export/`. Copy course copies the same JSON to the clipboard and does not write a file. It is on the course list and in the editor, in the window and full screen. If the clipboard tool is missing, the copy times out, or the course is too large, the status line says so and nothing is written.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
 | `~/.local/state/omarchy/omaputt/settings.json` | Mute, screen shake, weather, animations, Add to app launcher, last course. Schema version 1. Starts muted, launcher off, weather and animations on. A missing animations key stays on. |
-| `~/.local/state/omarchy/omaputt/scores.json` | Best total per course and best per hole. |
+| `~/.local/state/omarchy/omaputt/scores.json` | Best total per course and best per hole. Schema version 2. A version 1 file still loads and is saved as version 2. Practice rounds are not stored. |
 | `~/.local/state/omarchy/omaputt/courses/` | Custom courses, one file per generated id. |
 | `~/.local/state/omarchy/omaputt/index.json` | Checksums for courses this plugin wrote. A file without a matching checksum is left in place. |
 | `~/.local/state/omarchy/omaputt/export/` | Courses you exported. |

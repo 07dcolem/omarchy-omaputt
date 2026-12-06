@@ -24,6 +24,7 @@ Item {
   signal closeRequested()
   signal surfaceRequested(string name)
   signal exportRequested()
+  signal copyRequested(string id)
   signal clipboardRequested()
   signal inboxRequested(string name)
   signal inboxRefresh()
@@ -81,6 +82,15 @@ Item {
   property string menuSig: ""
   property string helpBody: ""
   property string cardBody: ""
+  property var cardRows: []
+  property string cardTotal: ""
+  property string cardRel: ""
+  property bool cardFresh: false
+  property bool practiceOn: false
+  property string cheerText: ""
+  property var cheerBits: []
+  property string menuNote: ""
+  property string heldMenuNote: ""
   property string importLine: ""
   property int cursorC: 0
   property int cursorR: 0
@@ -266,6 +276,13 @@ Item {
     var value = pal ? pal[key] : ""
     if (typeof value === "string" && value.length > 0) return value
     return "transparent"
+  }
+
+  function relColor(rel) {
+    if (!rel) return tone("textDim")
+    if (rel === "E") return tone("text")
+    if (rel.charAt(0) === "-") return tone("accent")
+    return tone("flag")
   }
 
   // Dotted aim line. Length is power. The halo is drawn first so the mark
@@ -1120,15 +1137,24 @@ Item {
         { id: "window", label: "Window" },
         { id: "fullscreen", label: "Full screen" },
         { id: "panel", label: "Panel" },
-        { id: "close", label: "Close" }
+        { id: "records", label: "Records" }
       ]
+      if (practiceOn) scroll.push({ id: "leave-practice", label: "Leave practice" })
+      scroll.push({ id: "close", label: "Close" })
     } else if (overlayName === "hole") {
-      scroll = [
-        { id: "next", label: "Next hole" },
-        { id: "retry", label: "Retry" },
-        { id: "card", label: "Scorecard" },
-        { id: "picker", label: "Course picker" }
-      ]
+      if (practiceOn) {
+        scroll = [
+          { id: "retry", label: "Retry" },
+          { id: "leave-practice", label: "Leave practice" }
+        ]
+      } else {
+        scroll = [
+          { id: "next", label: "Next hole" },
+          { id: "retry", label: "Retry" },
+          { id: "card", label: "Scorecard" },
+          { id: "picker", label: "Course picker" }
+        ]
+      }
     } else if (overlayName === "card" || overlayName === "help") {
       pin = [{ id: "resume", label: "Back" }]
     } else if (overlayName === "settings") {
@@ -1138,6 +1164,7 @@ Item {
         { id: "weather", label: weatherOn ? "Weather: on" : "Weather: off" },
         { id: "animations", label: animationsOn ? "Animations: on" : "Animations: off" },
         { id: "launcher", label: launcherOn ? "Add to app launcher: on" : "Add to app launcher: off" },
+        { id: "records", label: "Records" },
         { id: "resume", label: "Back" }
       ]
     } else if (overlayName === "import") {
@@ -1151,13 +1178,41 @@ Item {
         { id: "import-go", label: "Import anyway" },
         { id: "import-back", label: "Back" }
       ]
+    } else if (overlayName === "practice") {
+      var holes = api.practiceHoles ? api.practiceHoles(world) : []
+      for (var p = 0; p < holes.length && p < 18; p++)
+        scroll.push({ id: "ph:" + holes[p].index, label: (p + 1) + "  " + holes[p].name + "  par " + holes[p].par })
+      pin = [{ id: "resume", label: "Back" }]
+    } else if (overlayName === "records") {
+      var recs = api.recordCourses ? api.recordCourses(world) : []
+      for (var r = 0; r < recs.length && r < 120; r++) {
+        var rec = recs[r]
+        var tail = rec.best == null ? "  no best" : ("  best " + rec.best + (rec.rel ? "  " + rec.rel : ""))
+        scroll.push({ id: "rec:" + rec.id, label: rec.name + tail })
+      }
+      pin = [{ id: "resume", label: "Back" }]
+    } else if (overlayName === "record") {
+      var bests = api.recordHoles ? api.recordHoles(world) : []
+      for (var h = 0; h < bests.length && h < 18; h++) {
+        var one = bests[h]
+        var got = one.best == null ? "-" : String(one.best)
+        var extra = one.rel ? ("  " + one.rel) : ""
+        scroll.push({ id: "best:" + h, label: (h + 1) + "  " + one.name + "  " + got + "  par " + one.par + extra })
+      }
+      pin = [{ id: "records-back", label: "Back" }]
     } else if (screenName === "picker") {
+      // Courses stay first so the highlighted row is a course. Copy, Practice,
+      // and Records follow them on the list, so New, Edit, and Settings can
+      // stay pinned without pushing a course off a short card.
       var list = api.courseList(world)
       for (var c = 0; c < list.length; c++) {
         var row = list[c]
         var best = row.best == null ? "" : ("  best " + row.best)
         scroll.push({ id: "play:" + row.id, label: row.name + "  par " + row.par + best })
       }
+      if (editorHere()) scroll.push({ id: "copy", label: "Copy course" })
+      scroll.push({ id: "practice", label: "Practice" })
+      scroll.push({ id: "records", label: "Records" })
       if (editorHere()) {
         pin.push({ id: "new", label: "New course" })
         if (editSourceId()) pin.push({ id: "edit", label: "Edit a copy" })
@@ -1214,6 +1269,7 @@ Item {
   function screenHasMenu(screen, overlay) {
     if (overlay === "pause" || overlay === "hole" || overlay === "card" || overlay === "help") return true
     if (overlay === "settings" || overlay === "import" || overlay === "import-ask") return true
+    if (overlay === "practice" || overlay === "records" || overlay === "record") return true
     return !overlay && screen === "picker"
   }
 
@@ -1253,7 +1309,7 @@ Item {
     menuOpacity = 1
   }
 
-  function syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport) {
+  function syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport, prevMenuNote) {
     var willMenu = screenHasMenu(screenName, overlayName)
     var menuChanged = screenName !== prevScreen || overlayName !== prevOverlay
     var started = false
@@ -1274,6 +1330,7 @@ Item {
       heldHoleSummary = prevHoleSummary
       heldStatus = prevStatus || ""
       heldImport = prevImport || ""
+      heldMenuNote = prevMenuNote || ""
       menuClosing = true
       menuPopOn = true
       menuPopDir = "out"
@@ -1418,6 +1475,7 @@ Item {
     var prevCard = cardBody
     var prevStatus = statusLine
     var prevImport = importLine
+    var prevMenuNote = menuNote
     world.reduceMotion = root.reduceMotion
     api.tick(world, 0.016)
     var summary = api.summary(world)
@@ -1448,6 +1506,14 @@ Item {
     launcherOn = !!summary.launcher
     weatherOn = summary.weatherOn !== false
     animationsOn = summary.animations !== false
+    practiceOn = !!summary.practice
+    cheerText = summary.cheer || ""
+    cheerBits = summary.cheerBits || []
+    cardRows = summary.cardRows || []
+    cardTotal = summary.cardTotal || ""
+    cardRel = summary.cardRel || ""
+    cardFresh = !!summary.cardFresh
+    menuNote = summary.menuNote || ""
     weatherType = summary.weather || "clear"
     weatherLabel = summary.weatherLabel || ""
     weatherPhase = summary.weatherPhase || 0
@@ -1511,11 +1577,12 @@ Item {
     if (zoomWindMark) zoomWindMark.requestPaint()
     if (playZoomLive) placeZoomWind()
     var snapZoom = syncHoleMotion()
-    syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport)
+    syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport, prevMenuNote)
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
     sig += launcherOn ? "/launcher" : "/no-launcher"
     sig += weatherOn ? "/wx" : "/nowx"
     sig += animationsOn ? "/anim" : "/noanim"
+    sig += practiceOn ? "/prac" : "/round"
     if (screenName === "picker" && api.courseList)
       sig += "/" + api.courseList(world).length
     if (sig !== menuSig) {
@@ -1626,22 +1693,37 @@ Item {
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
-      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nDone leaves the editor. Esc closes the surface when no field is focused."
+      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nCopy course copies the course JSON. Export also saves a file.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
-      return "Courses\nArrows move. Enter plays the focused course.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nZoomed play shows the slope, downhill marks, and the wind on the green.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+      return "Courses\nArrows move. Enter plays the focused course.\nPractice picks one hole. It stays clear and does not record a score.\nRecords lists each course's best total and each hole's best.\nCopy course copies the course JSON. It is in the window and full screen.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nPractice is labeled in the HUD. R plays that hole again. Esc leaves practice.\nA hole in one, an eagle or better, and a new best show a short banner.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nZoomed play shows the slope, downhill marks, and the wind on the green.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
+    if (cardRows && cardRows.length) {
+      var lines = []
+      for (var i = 0; i < cardRows.length; i++) {
+        var row = cardRows[i]
+        var line = row.left + (row.rel ? "  " + row.rel : "")
+        if (row.fresh) line += "  New best"
+        lines.push(line)
+      }
+      if (cardTotal) {
+        var total = cardTotal + (cardRel ? "  " + cardRel : "")
+        if (cardFresh) total += "  New best"
+        lines.push(total)
+      }
+      return lines.join("\n")
+    }
     if (!world || !world.course) return ""
-    var lines = []
+    var plain = []
     var scores = world.scores || []
     var holes = world.course.holes || []
-    for (var i = 0; i < holes.length; i++) {
-      var got = scores[i] == null ? "-" : String(scores[i])
-      lines.push((i + 1) + "  " + holes[i].name + "  par " + holes[i].par + "  " + got)
+    for (var n = 0; n < holes.length; n++) {
+      var got = scores[n] == null ? "-" : String(scores[n])
+      plain.push((n + 1) + "  " + holes[n].name + "  par " + holes[n].par + "  " + got)
     }
-    return lines.join("\n")
+    return plain.join("\n")
   }
 
   function act(id) {
@@ -1666,6 +1748,14 @@ Item {
       if (src) api.editCopy(world, src)
     }
     else if (id === "settings") api.setOverlay(world, "settings")
+    else if (id === "practice") api.openPractice(world, editSourceId())
+    else if (id === "records") api.openRecords(world)
+    else if (id === "leave-practice") api.leavePractice(world)
+    else if (id === "records-back") api.backRecords(world)
+    else if (id === "copy") copyRequested(editSourceId())
+    else if (id.indexOf("ph:") === 0) api.startPractice(world, world.practiceCourse, Number(id.substring(3)))
+    else if (id.indexOf("rec:") === 0) api.showRecord(world, id.substring(4))
+    else if (id.indexOf("best:") === 0) { /* A record row has no further action. */ }
     else if (id === "import-go") { if (api.confirmImport) api.confirmImport(world) }
     else if (id === "import-back") { if (api.cancelImport) api.cancelImport(world) }
     else if (id === "clipboard") clipboardRequested()
@@ -1849,6 +1939,7 @@ Item {
         return
       }
       if (overlayName) api.closeOverlay(world)
+      else if (practiceOn && screenName === "play") api.leavePractice(world)
       else closeRequested()
       event.accepted = true
       menuSig = ""
@@ -1861,7 +1952,13 @@ Item {
       menuSig = ""
       return
     }
-    if (overlayName === "hole" && (event.key === Qt.Key_N || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+    if (practiceOn && overlayName === "hole" && event.key === Qt.Key_R) {
+      api.restartHole(world)
+      event.accepted = true
+      menuSig = ""
+      return
+    }
+    if (!practiceOn && overlayName === "hole" && (event.key === Qt.Key_N || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
       api.advance(world)
       event.accepted = true
       menuSig = ""
@@ -2052,6 +2149,7 @@ Item {
       spacing: 4
 
       Item {
+        id: holeSlot
         width: Math.max(0, (parent.width - 8) * (root.weatherLabel !== "" ? 0.34 : 0.40))
         height: parent.height
         clip: true
@@ -2097,6 +2195,18 @@ Item {
             color: root.tone("textDim")
             font.family: root.fontFamily
             font.pixelSize: Math.max(12, Math.round(root.hudText * 0.62))
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Text {
+            visible: root.practiceOn
+            text: "Practice"
+            color: root.tone("accent")
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(11, Math.round(root.hudText * 0.62))
+            font.bold: true
+            elide: Text.ElideRight
+            width: visible ? Math.min(implicitWidth, Math.max(52, holeSlot.width * 0.42)) : 0
             textFormat: Text.PlainText
             anchors.verticalCenter: parent.verticalCenter
           }
@@ -2765,6 +2875,8 @@ Item {
         onActivated: { if (root.api) root.api.setOverlay(root.world, "import"); root.inboxRefresh() } }
       FocusButton { label: "Export"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: root.exportRequested() }
+      FocusButton { label: "Copy course"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
+        onActivated: root.copyRequested(root.courseId) }
       FocusButton { label: "Undo"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
         onActivated: if (root.api) root.api.undoEdit(root.world) }
       FocusButton { label: "Redo"; fill: root.tone("panel"); ink: root.tone("text"); edge: root.tone("panelEdge"); ring: root.tone("focus"); fontFamily: root.fontFamily
@@ -2837,7 +2949,12 @@ Item {
       readonly property bool infoOn: root.menuOverlayNow() === "help" || root.menuOverlayNow() === "card"
       readonly property int scrollCount: root.menuRowsNow().length
       readonly property real scrollEst: scrollCount > 0 ? scrollCount * 48 : 0
-      readonly property real infoEst: infoOn ? infoText.implicitHeight : 0
+      readonly property real infoEst: {
+        if (!infoOn) return 0
+        if (root.menuClosing || root.menuOverlayNow() !== "card") return infoText.implicitHeight
+        var rows = root.cardRows ? root.cardRows.length : 0
+        return Math.max(24, (rows + 2) * 22)
+      }
       readonly property real pinEst: pinCol.implicitHeight
       readonly property real headEst: headerCol.implicitHeight
       readonly property real gaps: (infoOn ? 8 : 0) + (scrollCount > 0 ? 8 : 0) + (pinEst > 0 ? 8 : 0)
@@ -2902,6 +3019,8 @@ Item {
             if (ov === "pause") return "Paused"
             if (ov === "settings") return "Settings"
             if (ov === "import" || ov === "import-ask") return "Import"
+            if (ov === "records" || ov === "record") return "Records"
+            if (ov === "practice") return "Practice"
             if (sc === "picker") return "Courses"
             return "OmaPutt"
           }
@@ -2909,6 +3028,40 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: root.menuOverlayNow() === "hole" ? Math.max(15, Math.min(18, root.hudText)) : Math.max(16, Math.min(22, root.hudText))
           font.bold: true
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          width: parent.width
+          visible: !root.menuClosing && root.cheerText !== ""
+          text: root.cheerText
+          color: root.tone("accent")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(16, Math.min(22, root.hudText))
+          font.bold: true
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          width: parent.width
+          visible: (root.menuOverlayNow() === "record" || root.menuOverlayNow() === "practice") && (root.menuClosing ? root.heldMenuNote : root.menuNote) !== ""
+          text: root.menuClosing ? root.heldMenuNote : root.menuNote
+          color: root.tone("textDim")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+        }
+
+        Text {
+          width: parent.width
+          visible: root.menuScreenNow() === "picker" && root.menuOverlayNow() === "" && (root.menuClosing ? root.heldStatus : root.statusLine) !== ""
+          text: root.menuClosing ? root.heldStatus : root.statusLine
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
           wrapMode: Text.WordWrap
           textFormat: Text.PlainText
         }
@@ -2961,16 +3114,89 @@ Item {
         interactive: true
         boundsBehavior: Flickable.StopAtBounds
         height: menuCard.infoOn ? menuCard.body : 0
-        contentHeight: infoText.implicitHeight
+        contentHeight: (root.menuClosing || root.overlayName !== "card") ? infoText.implicitHeight : cardCol.implicitHeight
         Text {
           id: infoText
           width: infoFlick.width
-          text: root.menuClosing ? root.heldInfoText : (root.overlayName === "card" ? root.cardBody : root.helpBody)
+          visible: root.menuClosing || root.overlayName !== "card"
+          text: root.menuClosing ? root.heldInfoText : (root.overlayName === "card" ? "" : root.helpBody)
           color: root.tone("text")
           font.family: root.fontFamily
           font.pixelSize: Math.max(13, Math.min(16, root.hudText))
           wrapMode: Text.WordWrap
           textFormat: Text.PlainText
+        }
+        Column {
+          id: cardCol
+          width: infoFlick.width
+          visible: !root.menuClosing && root.overlayName === "card"
+          spacing: 2
+          Repeater {
+            model: cardCol.visible ? root.cardRows : []
+            delegate: Row {
+              required property var modelData
+              width: cardCol.width
+              spacing: 8
+              Text {
+                text: modelData.left
+                width: Math.max(40, parent.width - 150)
+                color: root.tone("text")
+                font.family: root.fontFamily
+                font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+              }
+              Text {
+                text: modelData.rel
+                color: root.relColor(modelData.rel)
+                font.family: root.fontFamily
+                font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+                font.bold: true
+                textFormat: Text.PlainText
+              }
+              Text {
+                visible: !!modelData.fresh
+                text: "New best"
+                color: root.tone("accent")
+                font.family: root.fontFamily
+                font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+                font.bold: true
+                textFormat: Text.PlainText
+              }
+            }
+          }
+          Row {
+            width: cardCol.width
+            spacing: 8
+            visible: root.cardTotal !== ""
+            Text {
+              text: root.cardTotal
+              width: Math.max(40, parent.width - 150)
+              color: root.tone("text")
+              font.family: root.fontFamily
+              font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+              font.bold: true
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+            }
+            Text {
+              text: root.cardRel
+              color: root.relColor(root.cardRel)
+              font.family: root.fontFamily
+              font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+              font.bold: true
+              textFormat: Text.PlainText
+            }
+            Text {
+              visible: root.cardFresh
+              text: "New best"
+              color: root.tone("accent")
+              font.family: root.fontFamily
+              font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+              font.bold: true
+              textFormat: Text.PlainText
+            }
+          }
         }
       }
 
@@ -3043,6 +3269,20 @@ Item {
             onMoveRequested: function(dir) { root.focusMenuStep(dir) }
             onActivated: if (!root.menuClosing) root.act(modelData.id)
           }
+        }
+      }
+
+      Repeater {
+        model: (root.reduceMotion || root.menuClosing) ? [] : root.cheerBits
+        delegate: Rectangle {
+          required property var modelData
+          x: modelData.x * menuCard.width
+          y: modelData.y * menuCard.height
+          width: 7
+          height: 7
+          radius: 1
+          color: modelData.ink === 1 ? root.tone("flag") : (modelData.ink === 2 ? root.tone("aim") : root.tone("accent"))
+          opacity: Math.max(0, Math.min(1, modelData.life))
         }
       }
     }

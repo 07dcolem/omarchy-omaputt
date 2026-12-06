@@ -23,3 +23,7 @@
 - Each hole can roll weather for the round. Most holes stay clear. Rain shortens the roll a little, storms add gusts, gusty wind runs stronger, and fog hides the far aim line. Settings includes Weather, on by default. Off keeps every hole clear. The HUD names the condition next to the wind. Rarely, something stranger falls on the green.
 - Raining penguins are bigger and more lively. When sound is on, a quiet honk plays now and then.
 - Hole changes play a short desktop-style transition, and menus and cards pop open and closed the same way. Settings includes Animations, on by default. Reduced motion, or Animations off, skips both.
+- The end-of-round scorecard lists each hole's strokes, par, and plus or minus, and the round against the course par. A new best is marked on the total and on any hole that beat its best.
+- Records, from the course list, the pause menu, and settings, shows each course's best total and each hole's best. `scores.json` is schema version 2. A version 1 file still loads and is saved as version 2.
+- Copy course, in the window and full screen, copies the course JSON to the clipboard. Practice plays one hole again in clear weather, labeled in the HUD, and does not record a score or a best. Esc leaves practice.
+- A hole in one, an eagle or better, and a new best round show a short banner. Confetti and a sound play unless reduced motion or mute says otherwise. The hole card stays usable. Practice can celebrate a hole, and it does not claim a personal best.

@@ -16,6 +16,7 @@ Item {
   SoundEffect { id: cup; source: Qt.resolvedUrl("sounds/cup.wav") }
   SoundEffect { id: tick; source: Qt.resolvedUrl("sounds/tick.wav") }
   SoundEffect { id: honk; source: Qt.resolvedUrl("sounds/honk.wav") }
+  SoundEffect { id: cheer; source: Qt.resolvedUrl("sounds/cheer.wav") }
 
   function play(name) {
     var effect = null
@@ -26,6 +27,7 @@ Item {
     else if (name === "cup") effect = cup
     else if (name === "tick") effect = tick
     else if (name === "honk") effect = honk
+    else if (name === "cheer") effect = cheer
     if (effect)
       effect.play()
   }

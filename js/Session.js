@@ -89,6 +89,12 @@ var OmaSession = (function () {
         transition: null,
         lastEffect: "",
         reduceMotion: false,
+        practice: false,
+        practiceCourse: "",
+        recordsId: "",
+        marks: { holes: {}, total: false },
+        cheer: null,
+        cheerBits: [],
         revision: 0,
         loaded: false
       }
@@ -106,7 +112,10 @@ var OmaSession = (function () {
     }
 
     function applyBest(w, raw) {
-      if (!raw || raw.version !== 1 || !raw.best || typeof raw.best !== "object") return
+      // Version 1 is the original best map. Version 2 is the same map.
+      // A version 1 file is kept in memory and marked so the next save writes 2.
+      if (!raw || (raw.version !== 1 && raw.version !== 2)) return
+      if (!raw.best || typeof raw.best !== "object") return
       var out = {}
       var ids = Object.keys(raw.best)
       for (var i = 0; i < ids.length && i < 200; i++) {
@@ -129,6 +138,7 @@ var OmaSession = (function () {
         out[id] = { total: total, holes: holes }
       }
       w.best = out
+      if (raw.version === 1) markSave(w)
     }
 
     function applyCustoms(w, list) {
@@ -156,9 +166,15 @@ var OmaSession = (function () {
       return E.seededWind(hole, !!w.course.windForward, seed)
     }
 
+    function clearWeather() {
+      return { type: "clear", kind: "clear", bad: false, penguins: false, seed: 0, phase: 0 }
+    }
+
     function weatherFor(w) {
+      // Practice never rolls rain, storms, gusts, fog, or penguins.
+      if (w.practice) return clearWeather()
       if (!w.settings || w.settings.weather === false || !w.course)
-        return { type: "clear", kind: "clear", bad: false, penguins: false, seed: 0, phase: 0 }
+        return clearWeather()
       return E.rollHoleWeather(w.course.id, w.holeIndex, w.roundSeed)
     }
 
@@ -831,6 +847,8 @@ var OmaSession = (function () {
       w.preview = []
       w.previewEnd = ""
       w.terrain = false
+      w.cheer = null
+      w.cheerBits = []
       w.lastLie = R.lieName(E.surfaceAt(hole, spot.x, spot.y))
       w.inspect = { x: hole.cols / 2, y: hole.rows / 2, zoom: 1 }
       bump(w)
@@ -840,6 +858,10 @@ var OmaSession = (function () {
       w.course = C.cloneCourse(course)
       w.holeIndex = 0
       w.scores = []
+      w.practice = false
+      w.marks = { holes: {}, total: false }
+      w.cheer = null
+      w.cheerBits = []
       w.returnToEditor = !!editorReturn
       w.overlay = ""
       w.screen = "play"
@@ -942,6 +964,22 @@ var OmaSession = (function () {
       var dt = frameDt > 0 && frameDt < 0.25 ? frameDt : STEP
       if (w.swingT > 0) w.swingT = Math.max(0, w.swingT - dt)
       if (w.messageT > 0) w.messageT = Math.max(0, w.messageT - dt)
+      if (w.cheer && w.cheer.t > 0) {
+        w.cheer.t = Math.max(0, w.cheer.t - dt)
+        var bits = w.cheerBits || []
+        if (!w.reduceMotion) {
+          for (var b = 0; b < bits.length; b++) {
+            bits[b].x += bits[b].vx * dt
+            bits[b].y += bits[b].vy * dt
+            bits[b].vy += 0.4 * dt
+            bits[b].life -= dt
+          }
+        }
+        if (w.cheer.t <= 0) {
+          w.cheer = null
+          w.cheerBits = []
+        }
+      }
       if (w.trauma > 0) w.trauma = Math.max(0, w.trauma - dt * 1.4)
       if (w.aim.charging && w.screen === "play" && w.sim.phase === "aim" && !w.overlay && !w.terrain) {
         w.aim.power = clamp(w.aim.power + dt * 0.72, 0, 1)
@@ -981,6 +1019,7 @@ var OmaSession = (function () {
           w.holeShown = true
           w.holeWord = R.scoreWord(w.sim.strokes, hole.par)
           w.overlay = "hole"
+          noteCheer(w, hole)
           bump(w)
         }
       }
@@ -1084,11 +1123,52 @@ var OmaSession = (function () {
       placeBall(w, true)
     }
 
+    function freshMarks(w) {
+      if (!w.marks || !w.marks.holes) w.marks = { holes: {}, total: false }
+      return w.marks
+    }
+
+    function raiseCheer(w, text) {
+      w.cheer = { text: text, t: 1 }
+      if (w.reduceMotion) {
+        w.cheerBits = []
+      } else {
+        var bits = []
+        for (var i = 0; i < 16; i++) {
+          var a = (i / 16) * Math.PI * 2
+          bits.push({
+            x: 0.5,
+            y: 0.4,
+            vx: Math.cos(a) * (0.22 + (i % 3) * 0.06),
+            vy: Math.sin(a) * 0.16 - 0.3,
+            life: 1,
+            ink: i % 3
+          })
+        }
+        w.cheerBits = bits
+        var hole = holeAt(w)
+        if (hole) burst(w, hole.cup.x, hole.cup.y, "confetti", 14)
+      }
+      sfx(w, "cheer")
+    }
+
+    function noteCheer(w, hole) {
+      if (!hole || !w.sim) return
+      var strokes = w.sim.strokes
+      var par = hole.par
+      if (strokes <= 1) raiseCheer(w, "Hole in one")
+      else if (strokes - par <= -2) raiseCheer(w, strokes - par <= -3 ? "Albatross" : "Eagle")
+    }
+
     function recordHoleBest(w, hole, strokes) {
+      if (w.practice) return
       var id = w.course.id
       if (!w.best[id]) w.best[id] = { total: null, holes: {} }
       var prev = w.best[id].holes[hole.id]
-      if (prev == null || strokes < prev) w.best[id].holes[hole.id] = strokes
+      if (prev == null || strokes < prev) {
+        w.best[id].holes[hole.id] = strokes
+        freshMarks(w).holes[hole.id] = true
+      }
     }
 
     function advance(w) {
@@ -1097,6 +1177,12 @@ var OmaSession = (function () {
       var course = w.course
       if (!hole || !course || w.screen !== "play") return
       if (w.sim.phase !== "sunk" && w.overlay !== "hole") return
+      if (w.practice) {
+        w.overlay = ""
+        w.transition = null
+        placeBall(w, false)
+        return
+      }
       w.scores[w.holeIndex] = w.sim.strokes
       recordHoleBest(w, hole, w.sim.strokes)
       markSave(w)
@@ -1112,7 +1198,11 @@ var OmaSession = (function () {
         var total = 0
         for (var i = 0; i < w.scores.length; i++) total += w.scores[i] || 0
         var row = w.best[course.id] || { total: null, holes: {} }
-        if (row.total == null || total < row.total) row.total = total
+        if (row.total == null || total < row.total) {
+          row.total = total
+          freshMarks(w).total = true
+          raiseCheer(w, "New best")
+        }
         w.best[course.id] = row
         w.overlay = "card"
         w.transition = null
@@ -1194,6 +1284,7 @@ var OmaSession = (function () {
     }
 
     function quitRound(w) {
+      w.practice = false
       w.overlay = ""
       w.screen = w.returnToEditor ? "editor" : "picker"
       w.returnToEditor = false
@@ -1201,6 +1292,126 @@ var OmaSession = (function () {
       w.aim.charging = false
       w.transition = null
       bump(w)
+    }
+
+    function findCourse(w, id) {
+      if (!id) return null
+      var builtin = Courses.byId(id)
+      if (builtin) return builtin
+      var i = customIndex(w, id)
+      if (i >= 0) return w.customs[i]
+      if (w.course && w.course.id === id) return w.course
+      return null
+    }
+
+    function openPractice(w, id) {
+      if (!findCourse(w, id)) return
+      w.practiceCourse = id
+      w.overlay = "practice"
+      bump(w)
+    }
+
+    function startPractice(w, courseId, holeIndex, seed) {
+      var course = findCourse(w, courseId || w.practiceCourse)
+      if (!course || !course.holes || !course.holes.length) return
+      var idx = holeIndex | 0
+      if (idx < 0 || idx >= course.holes.length) return
+      w.course = C.cloneCourse(course)
+      w.holeIndex = idx
+      w.scores = []
+      w.practice = true
+      w.practiceCourse = course.id
+      w.returnToEditor = false
+      w.marks = { holes: {}, total: false }
+      w.cheer = null
+      w.cheerBits = []
+      w.overlay = ""
+      w.screen = "play"
+      w.confirmDelete = ""
+      w.roundSeed = (seed >>> 0) || ((Date.now() ^ (Math.floor(Math.random() * 0x7fffffff))) >>> 0) || 1
+      w.transition = null
+      w.lastEffect = ""
+      placeBall(w, false)
+      sfx(w, "tick")
+    }
+
+    function leavePractice(w) {
+      w.practice = false
+      w.overlay = ""
+      w.screen = "picker"
+      w.scores = []
+      w.cheer = null
+      w.cheerBits = []
+      w.aim.active = false
+      w.aim.charging = false
+      w.transition = null
+      bump(w)
+    }
+
+    function openRecords(w) {
+      w.recordsId = ""
+      w.overlay = "records"
+      bump(w)
+    }
+
+    function showRecord(w, id) {
+      if (!findCourse(w, id)) return
+      w.recordsId = id
+      w.overlay = "record"
+      bump(w)
+    }
+
+    function backRecords(w) {
+      if (w.overlay === "record") {
+        w.recordsId = ""
+        w.overlay = "records"
+        bump(w)
+        return
+      }
+      w.recordsId = ""
+      w.overlay = ""
+      bump(w)
+    }
+
+    function practiceHoles(w) {
+      var course = findCourse(w, w.practiceCourse)
+      if (!course) return []
+      var out = []
+      for (var i = 0; i < course.holes.length; i++) {
+        out.push({ index: i, name: course.holes[i].name, par: course.holes[i].par })
+      }
+      return out
+    }
+
+    function recordCourses(w) {
+      var list = courseList(w)
+      var out = []
+      for (var i = 0; i < list.length; i++) {
+        var row = list[i]
+        var rel = row.best == null ? "" : R.relLabel(row.best, row.par)
+        out.push({ id: row.id, name: row.name, par: row.par, best: row.best, rel: rel })
+      }
+      return out
+    }
+
+    function recordHoles(w) {
+      var course = findCourse(w, w.recordsId)
+      if (!course) return []
+      var stored = w.best[course.id]
+      var holes = stored && stored.holes ? stored.holes : {}
+      var out = []
+      for (var i = 0; i < course.holes.length; i++) {
+        var h = course.holes[i]
+        var n = holes[h.id]
+        var strokes = typeof n === "number" ? n : null
+        out.push({
+          name: h.name,
+          par: h.par,
+          best: strokes,
+          rel: strokes == null ? "" : R.relLabel(strokes, h.par)
+        })
+      }
+      return out
     }
 
     function freshId(w) {
@@ -1752,7 +1963,7 @@ var OmaSession = (function () {
           animations: w.settings.animations !== false,
           lastCourse: w.settings.lastCourse || ""
         },
-        best: { version: 1, best: w.best },
+        best: { version: 2, best: w.best },
         customs: w.customs.map(function (c) { return C.cloneCourse(c) }),
         deleted: deleted
       }
@@ -1795,6 +2006,45 @@ var OmaSession = (function () {
           names.push(w.course.holes[i].name)
           totalPar += w.course.holes[i].par
         }
+      }
+      var cardRows = []
+      var cardScored = 0
+      var cardPar = 0
+      var cardFull = 0
+      var cardCount = 0
+      if (w.course && w.course.holes) {
+        for (var ci = 0; ci < w.course.holes.length; ci++) {
+          var ch = w.course.holes[ci]
+          cardFull += ch.par
+          var got = w.scores[ci]
+          var have = typeof got === "number"
+          if (have) {
+            cardScored += got
+            cardPar += ch.par
+            cardCount++
+          }
+          var rel = have ? R.relLabel(got, ch.par) : ""
+          var freshHole = !!(w.marks && w.marks.holes && w.marks.holes[ch.id])
+          cardRows.push({
+            left: (ci + 1) + "  " + ch.name + "  " + (have ? got : "-") + "  par " + ch.par,
+            rel: rel,
+            fresh: freshHole
+          })
+        }
+      }
+      var cardDone = w.course && w.course.holes && cardCount === w.course.holes.length && cardCount > 0
+      var cardRel = cardCount ? R.relLabel(cardScored, cardDone ? cardFull : cardPar) : ""
+      var cardTotal = cardCount ? ("Total  " + cardScored + "  par " + (cardDone ? cardFull : cardPar)) : ""
+      var noteCourse = ""
+      if (w.overlay === "record" || w.overlay === "practice") {
+        var noted = findCourse(w, w.overlay === "record" ? w.recordsId : w.practiceCourse)
+        noteCourse = noted ? noted.name : ""
+      }
+      var cheerBits = []
+      var srcBits = (!w.reduceMotion && w.cheer && w.cheer.t > 0) ? (w.cheerBits || []) : []
+      for (var cb = 0; cb < srcBits.length; cb++) {
+        var bit = srcBits[cb]
+        if (bit.life > 0) cheerBits.push({ x: bit.x, y: bit.y, life: bit.life, ink: bit.ink })
       }
       var liveWind = shownWind(w)
       var wtype = w.weather && w.weather.type ? w.weather.type : "clear"
@@ -1852,6 +2102,14 @@ var OmaSession = (function () {
         roundRel: (live || w.scores.length) ? R.relLabel(roundStrokes, roundPar || 1) : "E",
         totalPar: totalPar,
         status: w.status,
+        practice: !!w.practice,
+        cheer: w.cheer && w.cheer.t > 0 ? w.cheer.text : "",
+        cheerBits: cheerBits,
+        cardRows: cardRows,
+        cardTotal: cardTotal,
+        cardRel: cardRel,
+        cardFresh: !!(w.marks && w.marks.total),
+        menuNote: noteCourse,
         aimPower: w.aim.power,
         aimAngle: w.aim.angle,
         importError: w.importError,
@@ -1877,6 +2135,15 @@ var OmaSession = (function () {
       setCharging: setCharging,
       restartHole: restartHole,
       advance: advance,
+      openPractice: openPractice,
+      startPractice: startPractice,
+      leavePractice: leavePractice,
+      practiceHoles: practiceHoles,
+      openRecords: openRecords,
+      showRecord: showRecord,
+      backRecords: backRecords,
+      recordCourses: recordCourses,
+      recordHoles: recordHoles,
       pickup: pickup,
       toggleTerrain: toggleTerrain,
       panInspect: panInspect,
