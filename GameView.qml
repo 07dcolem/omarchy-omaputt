@@ -1,5 +1,6 @@
 import QtQuick
 import "js/Palette.js" as PaletteJs
+import "js/Layout.js" as LayoutJs
 
 // One course view for the panel, the window, and full screen.
 // Terrain is a Canvas. The ball, flag, aim line, and HUD are scene items.
@@ -88,30 +89,85 @@ Item {
   property string paintKey: ""
   property bool ornamentMill: false
 
+  // Card insets around this view. The bar host fills them from the popup frame.
+  property int frameLeft: 0
+  property int frameRight: 0
+  property int frameTop: 0
+  property int frameBottom: 0
+  property real fitScreenW: 1920
+  property real fitScreenH: 1080
+  property real fitCapW: 0
+  property real fitCapH: 0
+
+  // Play zoom is a camera on the field. It is not stored in the round.
+  property bool playZoomOn: false
+  property real playZoom: LayoutJs.OmaLayout.ZOOM_DEFAULT
+  property real playCamX: 0
+  property real playCamY: 0
+  property real playLayerX: 0
+  property real playLayerY: 0
+  property bool playPointerIn: false
+  property real playPointerX: 0
+  property real playPointerY: 0
+  property real playPointerQuiet: 1000
+  property bool playDragging: false
+  readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn
+  readonly property int panelLogo: LayoutJs.OmaLayout.LOGO
+  readonly property bool panelHaveHole: cols >= 4 && rows >= 4
+  readonly property var panelFit: LayoutJs.OmaLayout.panelContent({
+    cols: cols,
+    rows: rows,
+    haveHole: panelHaveHole,
+    screenW: fitScreenW,
+    screenH: fitScreenH,
+    maxW: fitCapW,
+    maxH: fitCapH,
+    frameLeft: frameLeft,
+    frameRight: frameRight,
+    frameTop: frameTop,
+    frameBottom: frameBottom
+  })
+  readonly property int panelNeedWidth: panelFit.contentWidth
+  readonly property int panelNeedHeight: panelFit.contentHeight
+
   // fitTile ignores the bars, so the type size does not loop through them.
+  // The panel type stays at 14 so a wider card does not grow the bars and
+  // ask for a new width.
   readonly property real fitTile: {
     if (cols < 1 || rows < 1 || width < 1 || height < 1) return 8
     return Math.max(4, Math.floor(Math.min(width / cols, height / rows)))
   }
-  readonly property int hudText: Math.max(hostName === "panel" ? 14 : 16, Math.min(32, Math.round(fitTile * 0.46)))
+  readonly property int hudText: hostName === "panel" ? 14 : Math.max(16, Math.min(32, Math.round(fitTile * 0.46)))
   readonly property int meterH: hostName === "panel" ? 8 : Math.max(14, Math.min(22, Math.round(fitTile * 0.32)))
   readonly property int topBar: {
-    if (screenName === "play") return Math.max(hostName === "panel" ? 40 : 52, hudText + 22)
+    if (screenName === "play") {
+      if (hostName === "panel") return LayoutJs.OmaLayout.PANEL_TOP
+      return Math.max(52, hudText + 22)
+    }
     if (screenName === "editor") return 36
     return 8
   }
   readonly property int bottomBar: {
     if (screenName === "editor" && allowEditor) return 220
-    if (screenName === "play")
-      return meterH + (hostName === "panel" ? 52 : 64) + Math.max(16, Math.round(hudText * 0.7))
+    if (screenName === "play") {
+      if (hostName === "panel") return LayoutJs.OmaLayout.PANEL_BOTTOM
+      return meterH + 64 + Math.max(16, Math.round(hudText * 0.7))
+    }
     return 28
   }
   readonly property real tile: {
     if (cols < 1 || rows < 1) return 8
-    var hud = topBar + bottomBar
-    var w = Math.max(1, width - hud)
-    var h = Math.max(1, height - hud)
-    return Math.max(4, Math.floor(Math.min(w / cols, h / rows)))
+    var availW
+    var availH
+    if (hostName === "panel") {
+      availW = Math.max(1, width - LayoutJs.OmaLayout.STAGE_INSET)
+      availH = Math.max(1, height - topBar - bottomBar)
+    } else {
+      var hud = topBar + bottomBar
+      availW = Math.max(1, width - hud)
+      availH = Math.max(1, height - hud)
+    }
+    return Math.max(4, Math.floor(Math.min(availW / cols, availH / rows)))
   }
   readonly property bool showMenu: menuItems.length > 0
 
@@ -394,7 +450,89 @@ Item {
       var launch = api.takeLauncherRequest(world)
       if (launch === "on" || launch === "off") launcherRequested(launch)
     }
+    if (active && playZoomOn && hostName !== "panel" && screenName === "play") {
+      playPointerQuiet += 16
+      refreshPlayCamera(false)
+    }
   }
+
+  function notePointer(x, y) {
+    if (Math.abs(x - playPointerX) > 0.5 || Math.abs(y - playPointerY) > 0.5)
+      playPointerQuiet = 0
+    playPointerX = x
+    playPointerY = y
+    playPointerIn = true
+  }
+
+  function playAimTarget() {
+    var tx = ballX * tile
+    var ty = ballY * tile
+    if (phaseName !== "aim") return { x: tx, y: ty }
+    var followMouse = playPointerIn && playPointerQuiet < 420 && !playDragging
+    if (followMouse) {
+      var s = playZoom > 0 ? playZoom : 1
+      return {
+        x: (playPointerX - playLayerX) / s,
+        y: (playPointerY - playLayerY) / s
+      }
+    }
+    var reach = tile * (2.4 + Math.max(0, Math.min(1, aimPower)) * 3.5)
+    return {
+      x: tx + Math.cos(aimAngle) * reach,
+      y: ty + Math.sin(aimAngle) * reach
+    }
+  }
+
+  function syncPlayLayer() {
+    if (!playZoomLive || stage.width < 1 || stage.height < 1) return
+    var origin = LayoutJs.OmaLayout.layerOrigin(
+      stage.width, stage.height, cols * tile, rows * tile, playZoom, playCamX, playCamY)
+    playLayerX = origin.x
+    playLayerY = origin.y
+    playCamX = origin.camX
+    playCamY = origin.camY
+  }
+
+  function refreshPlayCamera(snap) {
+    if (!playZoomOn || hostName === "panel" || screenName !== "play") return
+    var target = playAimTarget()
+    if (snap) {
+      playCamX = target.x
+      playCamY = target.y
+    } else if (!playDragging) {
+      var k = 1 - Math.exp(-0.016 / 0.13)
+      playCamX += (target.x - playCamX) * k
+      playCamY += (target.y - playCamY) * k
+    }
+    syncPlayLayer()
+  }
+
+  function snapPlayCamera(camX, camY) {
+    playCamX = camX
+    playCamY = camY
+    syncPlayLayer()
+  }
+
+  function stepPlayZoom(delta) {
+    playZoom = LayoutJs.OmaLayout.stepZoom(playZoom, delta)
+  }
+
+  function aimDelta(stageX, stageY) {
+    return LayoutJs.OmaLayout.aimDelta(stageX, stageY, layer.x, layer.y, layer.scale, ballX, ballY, tile)
+  }
+
+  function layerFrame() {
+    return { x: layer.x, y: layer.y, scale: layer.scale, w: layer.width, h: layer.height }
+  }
+
+  function stageFrame() {
+    return { w: stage.width, h: stage.height }
+  }
+
+  onPlayZoomOnChanged: if (playZoomOn) refreshPlayCamera(true)
+  onPlayZoomChanged: if (playZoomLive) syncPlayLayer()
+  onWidthChanged: if (playZoomLive) syncPlayLayer()
+  onHeightChanged: if (playZoomLive) syncPlayLayer()
 
   function helpFor(screen, overlay) {
     if (overlay === "settings")
@@ -405,7 +543,7 @@ Item {
       return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P pauses. Esc closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
@@ -616,6 +754,12 @@ Item {
         lineNow.onKey(event)
         return
       }
+      if (hostName !== "panel" && playZoomOn && screenName === "play") {
+        playZoomOn = false
+        event.accepted = true
+        menuSig = ""
+        return
+      }
       if (overlayName) api.closeOverlay(world)
       else closeRequested()
       event.accepted = true
@@ -704,6 +848,11 @@ Item {
       return
     }
     if (screenName !== "play") return
+    if (event.key === Qt.Key_Z && !ctrl && !event.isAutoRepeat && hostName !== "panel") {
+      playZoomOn = !playZoomOn
+      event.accepted = true
+      return
+    }
     if (terrainOn) {
       var pan = shift ? 0.25 : 0.6
       if (event.key === Qt.Key_Left || event.key === Qt.Key_A) api.panInspect(world, -pan, 0)
@@ -716,6 +865,18 @@ Item {
       else return
       event.accepted = true
       return
+    }
+    if (playZoomOn && hostName !== "panel") {
+      if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
+        stepPlayZoom(LayoutJs.OmaLayout.ZOOM_STEP)
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Minus) {
+        stepPlayZoom(-LayoutJs.OmaLayout.ZOOM_STEP)
+        event.accepted = true
+        return
+      }
     }
     var aimStep = shift ? 0.03 : 0.08
     var powerStep = shift ? 0.015 : 0.05
@@ -796,127 +957,151 @@ Item {
     anchors.leftMargin: 10
     anchors.rightMargin: 10
     height: root.topBar
+    clip: true
 
     Row {
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: 8
-      Canvas {
-        id: hudFlag
-        width: root.hudText
-        height: root.hudText
-        anchors.verticalCenter: parent.verticalCenter
-        onPaint: {
-          var ctx = getContext("2d")
-          if (!ctx) return
-          ctx.reset()
-          var pole = root.tone("pole")
-          var flag = root.tone("flag")
-          if (!pole || !flag) return
-          ctx.fillStyle = pole
-          ctx.fillRect(width * 0.16, height * 0.08, Math.max(2, width * 0.12), height * 0.84)
-          ctx.fillStyle = flag
-          ctx.beginPath()
-          ctx.moveTo(width * 0.26, height * 0.08)
-          ctx.lineTo(width * 0.92, height * 0.30)
-          ctx.lineTo(width * 0.26, height * 0.52)
-          ctx.fill()
+      anchors.fill: parent
+      spacing: 4
+
+      Item {
+        width: Math.max(0, (parent.width - 8) * 0.40)
+        height: parent.height
+        clip: true
+        Row {
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: root.hostName === "panel" ? 4 : 8
+          Canvas {
+            id: hudFlag
+            width: root.hudText
+            height: root.hudText
+            anchors.verticalCenter: parent.verticalCenter
+            onPaint: {
+              var ctx = getContext("2d")
+              if (!ctx) return
+              ctx.reset()
+              var pole = root.tone("pole")
+              var flag = root.tone("flag")
+              if (!pole || !flag) return
+              ctx.fillStyle = pole
+              ctx.fillRect(width * 0.16, height * 0.08, Math.max(2, width * 0.12), height * 0.84)
+              ctx.fillStyle = flag
+              ctx.beginPath()
+              ctx.moveTo(width * 0.26, height * 0.08)
+              ctx.lineTo(width * 0.92, height * 0.30)
+              ctx.lineTo(width * 0.26, height * 0.52)
+              ctx.fill()
+            }
+            onWidthChanged: requestPaint()
+            Component.onCompleted: requestPaint()
+          }
+          Text {
+            text: root.holeNumber
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: root.hudText
+            font.bold: true
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Text {
+            text: "par " + root.par
+            color: root.tone("textDim")
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(12, Math.round(root.hudText * 0.62))
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Text {
+            visible: root.muted
+            text: "Muted"
+            color: root.tone("textDim")
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(11, Math.round(root.hudText * 0.55))
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+          }
         }
-        onWidthChanged: requestPaint()
-        Component.onCompleted: requestPaint()
       }
-      Text {
-        text: root.holeNumber
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: root.hudText
-        font.bold: true
-        textFormat: Text.PlainText
-        anchors.verticalCenter: parent.verticalCenter
-      }
-      Text {
-        text: "par " + root.par
-        color: root.tone("textDim")
-        font.family: root.fontFamily
-        font.pixelSize: Math.max(12, Math.round(root.hudText * 0.62))
-        textFormat: Text.PlainText
-        anchors.verticalCenter: parent.verticalCenter
-      }
-      Text {
-        visible: root.muted
-        text: "Muted"
-        color: root.tone("textDim")
-        font.family: root.fontFamily
-        font.pixelSize: Math.max(11, Math.round(root.hudText * 0.55))
-        textFormat: Text.PlainText
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
 
-    Row {
-      anchors.horizontalCenter: parent.horizontalCenter
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: 8
-      Rectangle {
-        width: Math.max(12, root.hudText * 0.72)
-        height: width
-        radius: width / 2
-        color: root.tone("ball")
-        border.width: 2
-        border.color: root.tone("ballRing")
-        anchors.verticalCenter: parent.verticalCenter
-      }
-      Text {
-        text: root.strokes + " / " + root.par
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: root.hudText
-        font.bold: true
-        textFormat: Text.PlainText
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
-
-    Row {
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: 8
-      Canvas {
-        id: windMark
-        width: root.hudText
-        height: root.hudText
-        rotation: root.windAngle * 180 / Math.PI
-        anchors.verticalCenter: parent.verticalCenter
-        onPaint: {
-          var ctx = getContext("2d")
-          if (!ctx) return
-          ctx.reset()
-          var ink = root.tone("wind")
-          if (!ink) return
-          ctx.fillStyle = ink
-          ctx.beginPath()
-          ctx.moveTo(width * 0.92, height * 0.5)
-          ctx.lineTo(width * 0.48, height * 0.12)
-          ctx.lineTo(width * 0.48, height * 0.34)
-          ctx.lineTo(width * 0.1, height * 0.34)
-          ctx.lineTo(width * 0.1, height * 0.66)
-          ctx.lineTo(width * 0.48, height * 0.66)
-          ctx.lineTo(width * 0.48, height * 0.88)
-          ctx.closePath()
-          ctx.fill()
+      Item {
+        width: Math.max(0, (parent.width - 8) * 0.28)
+        height: parent.height
+        clip: true
+        Row {
+          anchors.horizontalCenter: parent.horizontalCenter
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: root.hostName === "panel" ? 4 : 8
+          Rectangle {
+            width: Math.max(12, root.hudText * 0.72)
+            height: width
+            radius: width / 2
+            color: root.tone("ball")
+            border.width: 2
+            border.color: root.tone("ballRing")
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Text {
+            text: root.strokes + " / " + root.par
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: root.hudText
+            font.bold: true
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+          }
         }
-        onWidthChanged: requestPaint()
-        onRotationChanged: requestPaint()
-        Component.onCompleted: requestPaint()
       }
-      Text {
-        text: root.windMph < 1 ? "Calm" : (Math.round(root.windMph) + " mph")
-        color: root.tone("text")
-        font.family: root.fontFamily
-        font.pixelSize: root.hudText
-        font.bold: true
-        textFormat: Text.PlainText
-        anchors.verticalCenter: parent.verticalCenter
+
+      Item {
+        id: windSlot
+        width: Math.max(0, (parent.width - 8) * 0.32)
+        height: parent.height
+        clip: true
+        Row {
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: root.hostName === "panel" ? 4 : 8
+          Canvas {
+            id: windMark
+            width: root.hudText
+            height: root.hudText
+            rotation: root.windAngle * 180 / Math.PI
+            anchors.verticalCenter: parent.verticalCenter
+            onPaint: {
+              var ctx = getContext("2d")
+              if (!ctx) return
+              ctx.reset()
+              var ink = root.tone("wind")
+              if (!ink) return
+              ctx.fillStyle = ink
+              ctx.beginPath()
+              ctx.moveTo(width * 0.92, height * 0.5)
+              ctx.lineTo(width * 0.48, height * 0.12)
+              ctx.lineTo(width * 0.48, height * 0.34)
+              ctx.lineTo(width * 0.1, height * 0.34)
+              ctx.lineTo(width * 0.1, height * 0.66)
+              ctx.lineTo(width * 0.48, height * 0.66)
+              ctx.lineTo(width * 0.48, height * 0.88)
+              ctx.closePath()
+              ctx.fill()
+            }
+            onWidthChanged: requestPaint()
+            onRotationChanged: requestPaint()
+            Component.onCompleted: requestPaint()
+          }
+          Text {
+            text: root.windMph < 1 ? "Calm" : (Math.round(root.windMph) + " mph")
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: root.hudText
+            font.bold: true
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            width: Math.max(28, windSlot.width - root.hudText - 12)
+            anchors.verticalCenter: parent.verticalCenter
+          }
+        }
       }
     }
   }
@@ -934,13 +1119,18 @@ Item {
       width: root.cols * root.tile
       height: root.rows * root.tile
       transformOrigin: Item.TopLeft
-      scale: root.terrainOn ? root.inspectZoom : 1
-      x: root.terrainOn
-         ? stage.width / 2 - root.inspectX * root.tile * scale
-         : (stage.width - width) / 2 + (root.shakeOn ? Math.sin(root.trauma * 40) * 5 * root.trauma : 0)
+      // Terrain inspect wins while it is open. Play zoom comes back when it closes.
+      scale: root.terrainOn ? root.inspectZoom : (root.playZoomLive ? root.playZoom : 1)
+      x: {
+        if (root.terrainOn)
+          return stage.width / 2 - root.inspectX * root.tile * scale
+        if (root.playZoomLive) return root.playLayerX
+        var shake = root.shakeOn ? Math.sin(root.trauma * 40) * 5 * root.trauma : 0
+        return (stage.width - width) / 2 + shake
+      }
       y: root.terrainOn
          ? stage.height / 2 - root.inspectY * root.tile * scale
-         : (stage.height - height) / 2
+         : (root.playZoomLive ? root.playLayerY : (stage.height - height) / 2)
 
       Canvas {
         id: canvas
@@ -1209,10 +1399,16 @@ Item {
     MouseArea {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton
-      hoverEnabled: false
+      hoverEnabled: root.playZoomLive
       property bool dragging: false
       property real lastX: 0
       property real lastY: 0
+      onEntered: root.playPointerIn = true
+      onExited: root.playPointerIn = false
+      onCanceled: {
+        dragging = false
+        root.playDragging = false
+      }
 
       function localCell(mx, my) {
         var scale = layer.scale > 0 ? layer.scale : 1
@@ -1224,6 +1420,7 @@ Item {
 
       onPressed: function(mouse) {
         root.forceActiveFocus()
+        root.notePointer(mouse.x, mouse.y)
         if (root.overlayName || root.showMenu) return
         if (root.screenName === "editor") {
           if (!root.allowEditor) return
@@ -1232,10 +1429,12 @@ Item {
           return
         }
         dragging = true
+        root.playDragging = !root.terrainOn
         lastX = mouse.x
         lastY = mouse.y
       }
       onPositionChanged: function(mouse) {
+        root.notePointer(mouse.x, mouse.y)
         if (root.overlayName || root.showMenu) return
         if (root.screenName === "editor") {
           if (!root.allowEditor) return
@@ -1252,13 +1451,12 @@ Item {
           lastY = mouse.y
           return
         }
-        var scale2 = layer.scale > 0 ? layer.scale : 1
-        var bx = layer.x + root.ballX * root.tile * scale2
-        var by = layer.y + root.ballY * root.tile * scale2
-        root.api.aimFromDrag(root.world, mouse.x - bx, mouse.y - by)
+        var delta = root.aimDelta(mouse.x, mouse.y)
+        root.api.aimFromDrag(root.world, delta.dx, delta.dy)
         if (fx) fx.requestPaint()
       }
       onReleased: function(mouse) {
+        root.playDragging = false
         if (root.screenName === "editor") {
           if (root.api) root.api.editorPointerUp(root.world)
           return
@@ -1269,8 +1467,15 @@ Item {
         if (fx) fx.requestPaint()
       }
       onWheel: function(wheel) {
-        if (root.terrainOn && root.api)
+        if (root.terrainOn && root.api) {
           root.api.zoomInspect(root.world, wheel.angleDelta.y > 0 ? 1.1 : 0.9)
+          wheel.accepted = true
+          return
+        }
+        if (root.playZoomLive) {
+          root.stepPlayZoom(wheel.angleDelta.y > 0 ? LayoutJs.OmaLayout.ZOOM_STEP : -LayoutJs.OmaLayout.ZOOM_STEP)
+          wheel.accepted = true
+        }
       }
     }
   }
@@ -1331,6 +1536,20 @@ Item {
         fontPixelSize: Math.max(14, Math.min(18, root.hudText))
         passPlay: root.overlayName === ""
         onActivated: if (root.api && root.world) root.api.setOverlay(root.world, "pause")
+      }
+      FocusButton {
+        visible: root.hostName !== "panel"
+        activeFocusOnTab: root.hostName !== "panel"
+        label: "Zoom"
+        lit: root.playZoomOn
+        fill: root.playZoomOn ? root.tone("button") : root.tone("panel")
+        ink: root.playZoomOn ? root.tone("buttonText") : root.tone("text")
+        edge: root.tone("panelEdge")
+        ring: root.tone("focus")
+        fontFamily: root.fontFamily
+        fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+        passPlay: root.overlayName === ""
+        onActivated: root.playZoomOn = !root.playZoomOn
       }
     }
 

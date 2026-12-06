@@ -8,7 +8,8 @@ OmaPutt is theme-colored mini-golf for the Omarchy bar, a resizable window, and 
 
 - Three built-in courses, plus custom courses you edit or import.
 - Drag back from the ball to putt, or play a whole round from the keyboard.
-- The window and full screen include the tile editor. The panel plays and picks courses.
+- The bar panel matches the hole, so a tall green does not leave empty sides.
+- The window and full screen include the tile editor, and a play zoom that follows the pointer. The panel plays and picks courses, and does not zoom.
 - Sounds are synthesized in the repo and start muted.
 - Best scores and courses stay in `~/.local/state/omarchy/omaputt/`.
 
@@ -68,6 +69,7 @@ omarchy-shell io.github.07dcolem.omaputt close
 | Drag back from the ball, release to putt | Play |
 | Click a button | Menus, HUD, editor |
 | Drag to pan, wheel to zoom | Terrain view |
+| Zoom button, then move the pointer | Play zoom in the window and full screen. The wheel changes the level. |
 | Paint with the current tool | Editor |
 
 ### Keyboard, play
@@ -80,10 +82,12 @@ omarchy-shell io.github.07dcolem.omaputt close
 | Enter | Putt. On the hole-done card, go to the next hole. |
 | R | Retry the hole. |
 | N | Next hole, from the hole-done card. |
-| T | Terrain view. Arrow keys pan. `+` / `-` zoom. |
+| T | Terrain view. Arrow keys pan. `+` / `-` zoom the terrain. |
+| Z | Zoom the playfield in the window and full screen. The panel ignores Z. |
+| `+` / `-` or the wheel | When play zoom is on, change it from 1.5× to 3×. In terrain view, zoom the terrain. |
 | M | Mute or unmute. The HUD shows Muted while sound is off. |
 | P | Pause menu. |
-| Esc | Close the top overlay first, then the surface. |
+| Esc | Leave zoom first, then close the top overlay, then the surface. |
 | ? or F1 | Key help for the current screen. |
 | F | Cycle panel, window, full screen. |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open the panel, the window, or full screen. |

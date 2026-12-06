@@ -13,6 +13,11 @@ BarWidget {
   property int lookupTicks: 0
 
   readonly property color ink: bar && bar.barForeground ? bar.barForeground : Commons.Color.foreground
+  readonly property var popupBorder: Commons.Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Commons.Style.space(2)))
+  readonly property int cardLeft: Math.round(Commons.Border.left(popupBorder) + gamePanel.padding)
+  readonly property int cardRight: Math.round(Commons.Border.right(popupBorder) + gamePanel.padding)
+  readonly property int cardTop: Math.round(Commons.Border.top(popupBorder) + gamePanel.padding)
+  readonly property int cardBottom: Math.round(Commons.Border.bottom(popupBorder) + gamePanel.padding)
 
   // Slot size follows the bar. vertical / barSize / fixedEdge are the shell's.
   implicitWidth: root.vertical ? root.barSize : button.implicitWidth
@@ -104,8 +109,8 @@ BarWidget {
     open: root.service && root.service.surface === "panel" && root.service.panelOwner === root
     focusTarget: gameView
     onOpenChanged: if (open && gameView) gameView.armFocus(false)
-    contentWidth: 440
-    contentHeight: 640
+    contentWidth: gameView.panelNeedWidth
+    contentHeight: gameView.panelNeedHeight
 
     Item {
       anchors.fill: parent
@@ -123,8 +128,16 @@ BarWidget {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: 28
+        anchors.topMargin: panelLogo
         anchors.bottom: parent.bottom
+        frameLeft: root.cardLeft
+        frameRight: root.cardRight
+        frameTop: root.cardTop
+        frameBottom: root.cardBottom
+        fitScreenW: gamePanel.screenW > 0 ? gamePanel.screenW : 1920
+        fitScreenH: gamePanel.screenH > 0 ? gamePanel.screenH : 1080
+        fitCapW: gamePanel.availableCardWidth
+        fitCapH: gamePanel.availableCardHeight
         world: root.service ? root.service.world : null
         api: root.service ? root.service.api : null
         colors: root.service ? root.service.colors : null

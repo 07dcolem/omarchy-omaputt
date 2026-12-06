@@ -24,6 +24,7 @@ run solvability node tests/solvability.mjs
 run difficulty node tests/difficulty.mjs
 run state python3 -m unittest tests/test_state.py
 run static node tests/static.mjs
+run layout node tests/layout.mjs
 run smoke bash tests/qml-smoke.sh
 echo "Summary: $ok/$n suites passed"
 if [[ "$ok" -ne "$n" ]]; then

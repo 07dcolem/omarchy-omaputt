@@ -17,3 +17,5 @@
 - Sound prefers QtMultimedia. When that module is missing, the bundled sounds play through `pw-play`, or `paplay` if `pw-play` is missing. The round still starts muted. If none of those players exist, the HUD says sound is unavailable.
 - Add to app launcher refreshes the user icon cache when a hicolor index is present, on install and on removal. Turning it off drops the saved icon records.
 - The course picker offers Edit a copy before a round is loaded. It copies the highlighted course, or the last course when nothing is highlighted. The panel still cannot edit.
+- The bar panel sizes to the current hole, so the field meets the side edges. A wide hole shortens the panel instead of leaving side gaps. With no hole loaded, the panel stays a compact card.
+- The window and full screen can zoom the playfield with Z or the Zoom button. The view follows the pointer, and follows the ball when the pointer is still. The panel does not zoom. Esc leaves zoom before it closes an overlay or the surface.
