@@ -2,6 +2,7 @@ import QtQuick
 import "js/Palette.js" as PaletteJs
 import "js/Layout.js" as LayoutJs
 import "js/Motion.js" as MotionJs
+import "js/Intro.js" as IntroJs
 import "js/Rules.js" as RulesJs
 
 // One course view for the panel, the window, and full screen.
@@ -123,7 +124,7 @@ Item {
   property real playPointerY: 0
   property real playPointerQuiet: 1000
   property bool playDragging: false
-  readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn && !holeMoving
+  readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn && !holeMoving && !introOn
   property bool reduceMotion: false
   property bool animationsOn: true
   property bool holeMoving: false
@@ -151,6 +152,13 @@ Item {
   property real fxNudge: 0
   property real fxBorder: 0
   property string outPaintKey: ""
+  property bool introOn: false
+  property real introLayerOpacity: 1
+  property real introScrim: 0.9
+  property var introModel: null
+  property string introEffect: ""
+  property string introTitleText: ""
+  property string introSubText: ""
   property bool menuPopOn: false
   property string menuPopDir: ""
   property real menuPopElapsed: 0
@@ -265,6 +273,10 @@ Item {
       menuClosing = false
       menuScale = 1
       menuOpacity = 1
+      if (world && api && api.skipIntro) api.skipIntro(world)
+      else if (world) world.intro = null
+      introOn = false
+      introModel = null
     }
   }
 
@@ -1442,6 +1454,112 @@ Item {
     return was
   }
 
+  // The course title sits on the stage. It does not change the panel size.
+  function syncIntro() {
+    var was = introOn
+    var intro = world && world.intro
+    if (!intro || !intro.effect) {
+      introOn = false
+      introModel = null
+      introEffect = ""
+      introTitleText = ""
+      introSubText = ""
+      return was
+    }
+    var frame = IntroJs.OmaIntro.introFrame(intro.effect, intro.elapsed || 0, intro.title || "", intro.sub || "", intro.seed || 1)
+    introModel = frame
+    introEffect = intro.effect
+    introTitleText = intro.title || ""
+    introSubText = intro.sub || ""
+    introLayerOpacity = frame.layer
+    introScrim = frame.scrim > 0 ? frame.scrim : 0.9
+    introOn = true
+    if (introCanvas) introCanvas.requestPaint()
+    return false
+  }
+
+  function paintIntro(ctx, w, h) {
+    var frame = introModel
+    if (!ctx || !frame || w < 2 || h < 2) return
+    ctx.reset()
+    var voidInk = tone("void")
+    var textInk = tone("text")
+    var dimInk = tone("textDim")
+    var hotInk = tone("accent")
+    var burnInk = tone("flag")
+    var edgeInk = tone("panelEdge")
+    ctx.globalAlpha = introScrim
+    ctx.fillStyle = voidInk
+    ctx.fillRect(0, 0, w, h)
+    var maxW = Math.max(48, w - 24)
+    var startPx = Math.max(18, Math.min(40, Math.round(h * 0.085)))
+    var title = IntroJs.OmaIntro.placeTitle(frame.title, maxW, startPx, 13, 2)
+    var subPx = Math.max(12, Math.min(18, Math.round(title.px * 0.48)))
+    var sub = IntroJs.OmaIntro.placeTitle(frame.sub, maxW, subPx, 11, 1)
+    var gap = Math.round(title.px * 0.38)
+    var titleH = Math.max(1, title.lines.length) * title.px * 1.28
+    var subH = Math.max(1, sub.lines.length) * sub.px * 1.35
+    var blockH = titleH + gap + subH
+    var top = (h - blockH) / 2
+    var left = (w - maxW) / 2
+    var pad = 14
+    ctx.globalAlpha = 0.96
+    ctx.fillStyle = voidInk
+    ctx.fillRect(left - pad, top - pad, maxW + pad * 2, blockH + pad * 2)
+    ctx.globalAlpha = 1
+    ctx.strokeStyle = edgeInk
+    ctx.lineWidth = 1
+    ctx.strokeRect(left - pad + 0.5, top - pad + 0.5, maxW + pad * 2 - 1, blockH + pad * 2 - 1)
+    if (frame.beam && frame.beam.show) {
+      ctx.globalAlpha = 0.42
+      ctx.fillStyle = hotInk
+      var bx = left + frame.beam.across * maxW
+      ctx.fillRect(bx - title.px * 0.28, top - 4, title.px * 0.56, titleH + 8)
+    }
+    if (frame.front >= 0) {
+      ctx.globalAlpha = 0.5
+      ctx.fillStyle = burnInk
+      var fx = left + frame.front * maxW
+      ctx.fillRect(fx - title.px * 0.34, top - 2, title.px * 0.68, titleH + 4)
+    }
+    function drawRows(block, y0, px, subLine) {
+      ctx.font = "600 " + px + "px \"" + fontFamily + "\""
+      ctx.textAlign = "left"
+      ctx.textBaseline = "alphabetic"
+      var rowH = px * (subLine ? 1.35 : 1.28)
+      for (var r = 0; r < block.lines.length; r++) {
+        var row = block.lines[r]
+        var baseline = y0 + r * rowH + px * 0.86
+        var items = row.cells || []
+        for (var c = 0; c < items.length; c++) {
+          var cell = items[c].cell
+          if (!cell || !cell.glyph) continue
+          var x = left + items[c].x + (cell.dx || 0) * px
+          var y = baseline + (cell.dy || 0) * px
+          var trail = cell.trail || []
+          for (var t = 0; t < trail.length; t++) {
+            var bit = trail[t]
+            if (!bit || !bit.glyph) continue
+            ctx.globalAlpha = bit.opacity > 0 ? bit.opacity : 0
+            ctx.fillStyle = hotInk
+            ctx.fillText(bit.glyph, x, y + (bit.dy || 0) * px)
+          }
+          var ink = textInk
+          if (frame.effect === "burn" && !cell.settled) ink = cell.hot > 0.6 ? burnInk : dimInk
+          else if (frame.effect === "matrix" && !cell.settled) ink = hotInk
+          else if (cell.hot > 0.5) ink = hotInk
+          else if (!cell.settled) ink = dimInk
+          ctx.globalAlpha = cell.opacity > 0 ? cell.opacity : 0
+          ctx.fillStyle = ink
+          ctx.fillText(cell.glyph, x, y)
+        }
+      }
+    }
+    drawRows(title, top, title.px, false)
+    drawRows(sub, top + titleH + gap, sub.px, true)
+    ctx.globalAlpha = 1
+  }
+
   function panelBox(boxCols, boxRows, have) {
     return LayoutJs.OmaLayout.panelContent({
       cols: boxCols,
@@ -1570,6 +1688,7 @@ Item {
     if (zoomWindMark) zoomWindMark.requestPaint()
     if (playZoomLive) placeZoomWind()
     var snapZoom = syncHoleMotion()
+    var introEnded = syncIntro()
     syncMenuPop(prevScreen, prevOverlay, hadMenu, prevHoleSummary, prevHelp, prevCard, prevStatus, prevImport, prevMenuNote)
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
     sig += launcherOn ? "/launcher" : "/no-launcher"
@@ -1594,9 +1713,9 @@ Item {
       var launch = api.takeLauncherRequest(world)
       if (launch === "on" || launch === "off") launcherRequested(launch)
     }
-    if (snapZoom && playZoomOn && hostName !== "panel" && screenName === "play") {
+    if ((snapZoom || introEnded) && playZoomOn && hostName !== "panel" && screenName === "play") {
       refreshPlayCamera(true)
-    } else if (active && playZoomOn && hostName !== "panel" && screenName === "play" && !holeMoving) {
+    } else if (active && playZoomOn && hostName !== "panel" && screenName === "play" && !holeMoving && !introOn) {
       playPointerQuiet += 16
       refreshPlayCamera(false)
     }
@@ -1682,14 +1801,14 @@ Item {
 
   function helpFor(screen, overlay) {
     if (overlay === "settings")
-      return "Settings\nEnter toggles the focused row. Esc goes back.\nWeather is on until you turn it off. Off plays every hole in the clear.\nAnimations is on until you turn it off. Off skips hole transitions and menu pops.\nReduced motion skips them too.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
+      return "Settings\nEnter toggles the focused row. Esc goes back.\nWeather is on until you turn it off. Off plays every hole in the clear.\nAnimations is on until you turn it off. Off skips hole transitions, menu pops, and the course intro.\nReduced motion skips them too.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
       return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nCopy course copies the course JSON. Export also saves a file.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nPractice picks one hole. It stays clear and does not record a score.\nRecords lists each course's best total and each hole's best.\nCopy course copies the course JSON. It is in the window and full screen.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nPractice is labeled in the HUD. R plays that hole again. Esc leaves practice.\nA hole in one, an eagle or better, and a new best show a short banner.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nZoomed play shows the slope, downhill marks, and the wind on the green.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nA new course shows its name first. Any key or a click skips that title.\nR retries. N or Enter on the card goes to the next hole.\nPractice is labeled in the HUD. R plays that hole again. Esc leaves practice.\nA hole in one, an eagle or better, and a new best show a short banner.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nZoomed play shows the slope, downhill marks, and the wind on the green.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
@@ -1878,6 +1997,12 @@ Item {
   function handleKey(event) {
     if (!api || !world) {
       if (event.key === Qt.Key_Escape) { closeRequested(); event.accepted = true }
+      return
+    }
+    if (world.intro) {
+      if (api.skipIntro) api.skipIntro(world)
+      else world.intro = null
+      event.accepted = true
       return
     }
     var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
@@ -2074,6 +2199,10 @@ Item {
   Keys.onPressed: function(event) { root.handleKey(event) }
   Keys.onReleased: function(event) {
     if (event.isAutoRepeat) return
+    if (world && world.intro) {
+      event.accepted = true
+      return
+    }
     if (event.key === Qt.Key_Space && api && world) api.setCharging(world, false)
   }
 
@@ -2572,6 +2701,11 @@ Item {
       onPressed: function(mouse) {
         root.forceActiveFocus()
         root.notePointer(mouse.x, mouse.y)
+        if (root.world && root.world.intro) {
+          if (root.api && root.api.skipIntro) root.api.skipIntro(root.world)
+          mouse.accepted = true
+          return
+        }
         if (root.overlayName || root.showMenu || root.menuClosing) return
         if (root.screenName === "editor") {
           if (!root.allowEditor) return
@@ -2620,6 +2754,10 @@ Item {
         if (fx) fx.requestPaint()
       }
       onWheel: function(wheel) {
+        if (root.world && root.world.intro) {
+          wheel.accepted = true
+          return
+        }
         if (root.terrainOn && root.api) {
           root.api.zoomInspect(root.world, wheel.angleDelta.y > 0 ? 1.1 : 0.9)
           wheel.accepted = true
@@ -3295,6 +3433,39 @@ Item {
             onActivated: if (!root.menuClosing) root.act(modelData.id)
           }
         }
+      }
+    }
+  }
+
+  Item {
+    id: introLayer
+    objectName: "introLayer"
+    anchors.fill: parent
+    visible: root.introOn
+    opacity: root.introLayerOpacity
+
+    Canvas {
+      id: introCanvas
+      objectName: "introCanvas"
+      anchors.fill: parent
+      onPaint: {
+        var ctx = getContext("2d")
+        if (!ctx) return
+        root.paintIntro(ctx, width, height)
+      }
+      onWidthChanged: requestPaint()
+      onHeightChanged: requestPaint()
+      onVisibleChanged: if (visible) requestPaint()
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      enabled: root.introOn
+      onPressed: function(mouse) {
+        root.forceActiveFocus()
+        if (root.api && root.api.skipIntro) root.api.skipIntro(root.world)
+        else if (root.world) root.world.intro = null
+        mouse.accepted = true
       }
     }
   }

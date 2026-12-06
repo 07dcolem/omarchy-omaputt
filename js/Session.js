@@ -89,6 +89,8 @@ var OmaSession = (function () {
         launcherRequest: "",
         transition: null,
         lastEffect: "",
+        intro: null,
+        lastIntro: "",
         reduceMotion: false,
         practice: false,
         practiceCourse: "",
@@ -160,6 +162,55 @@ var OmaSession = (function () {
 
     function inTransition(w) {
       return !!(w && w.transition)
+    }
+
+    function inIntro(w) {
+      return !!(w && w.intro)
+    }
+
+    function introWanted(w) {
+      if (!w || !api.intro || !api.motion) return false
+      return api.motion.animationsWanted(w.settings, !!w.reduceMotion)
+    }
+
+    function beginIntro(w) {
+      if (!w) return
+      w.intro = null
+      if (!introWanted(w) || !w.course) return
+      var stats = api.intro.courseStats(w.course)
+      var seed = api.intro.introSeed(w.course.id, w.roundSeed)
+      var effect = api.intro.pickIntro(seed, w.lastIntro || "")
+      var dur = api.intro.effectDuration(effect)
+      if (!(dur >= 1500 && dur <= 2500)) return
+      w.lastIntro = effect
+      w.intro = {
+        effect: effect,
+        elapsed: 0,
+        dur: dur,
+        title: stats.title,
+        sub: stats.sub,
+        seed: seed >>> 0
+      }
+    }
+
+    function skipIntro(w) {
+      if (!w || !w.intro) return false
+      w.intro = null
+      bump(w)
+      return true
+    }
+
+    function tickIntro(w, frameDt) {
+      if (!w || !w.intro) return
+      if (!introWanted(w) || w.screen !== "play") {
+        w.intro = null
+        return
+      }
+      var stepMs = frameDt > 0 && frameDt < 0.25 ? frameDt * 1000 : STEP * 1000
+      if (!(stepMs > 0)) stepMs = STEP * 1000
+      w.intro.elapsed = (w.intro.elapsed || 0) + stepMs
+      var dur = w.intro.dur > 0 ? w.intro.dur : 0
+      if (!(dur > 0) || w.intro.elapsed >= dur) w.intro = null
     }
 
     function windFor(w, hole) {
@@ -874,6 +925,7 @@ var OmaSession = (function () {
       w.lastEffect = ""
       markSave(w)
       placeBall(w, false)
+      beginIntro(w)
       sfx(w, "tick")
     }
 
@@ -953,6 +1005,7 @@ var OmaSession = (function () {
     }
 
     function tick(w, frameDt) {
+      tickIntro(w, frameDt)
       if (w.transition) {
         if (!motionOn(w)) {
           w.transition = null
@@ -983,14 +1036,14 @@ var OmaSession = (function () {
         }
       }
       if (w.trauma > 0) w.trauma = Math.max(0, w.trauma - dt * 1.4)
-      if (w.aim.charging && w.screen === "play" && w.sim.phase === "aim" && !w.overlay && !w.terrain) {
+      if (w.aim.charging && w.screen === "play" && w.sim.phase === "aim" && !w.overlay && !w.terrain && !w.intro) {
         w.aim.power = clamp(w.aim.power + dt * 0.72, 0, 1)
         w.aim.active = w.aim.power > 0.03
       }
       var hole = holeAt(w)
       if (w.screen === "play" && !w.overlay && hole && w.sim.phase !== "rolling")
         w.simTime = (w.simTime || 0) + dt
-      if (w.screen === "play" && !w.overlay && hole && w.sim.phase === "rolling") {
+      if (w.screen === "play" && !w.overlay && hole && w.sim.phase === "rolling" && !w.intro) {
         w.acc += dt
         var n = 0
         while (w.acc >= STEP - 1e-12 && n < 24 && w.sim.phase === "rolling") {
@@ -1026,7 +1079,7 @@ var OmaSession = (function () {
         }
       }
       if (restOverlay(w)) bump(w)
-      if (w.screen === "play" && hole && w.sim.phase === "aim" && w.aim.active && !w.terrain && !w.overlay && w.aim.power > 0.03) {
+      if (w.screen === "play" && hole && w.sim.phase === "aim" && w.aim.active && !w.terrain && !w.overlay && !w.intro && w.aim.power > 0.03) {
         var prev = E.affectsPhysics(w.weather)
           ? E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind, w.weather, w.simTime || 0)
           : E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind)
@@ -1047,7 +1100,7 @@ var OmaSession = (function () {
     }
 
     function shoot(w) {
-      if (inTransition(w)) return false
+      if (inTransition(w) || inIntro(w)) return false
       var hole = holeAt(w)
       if (!hole || w.overlay || w.terrain || w.screen !== "play" || w.sim.phase !== "aim") return false
       if (w.aim.power < 0.05) {
@@ -1077,7 +1130,7 @@ var OmaSession = (function () {
     }
 
     function aimFromDrag(w, dx, dy) {
-      if (inTransition(w)) return
+      if (inTransition(w) || inIntro(w)) return false
       var hole = holeAt(w)
       if (!hole || w.terrain || w.sim.phase !== "aim" || w.overlay || w.screen !== "play") return
       var dist = Math.hypot(dx, dy)
@@ -1089,7 +1142,7 @@ var OmaSession = (function () {
     }
 
     function nudgeAim(w, delta) {
-      if (inTransition(w)) return
+      if (inTransition(w) || inIntro(w)) return
       if (w.screen !== "play" || w.sim.phase !== "aim" || w.overlay || w.terrain) return
       w.aim.angle += delta
       w.aim.active = w.aim.power > 0.03
@@ -1097,7 +1150,7 @@ var OmaSession = (function () {
     }
 
     function nudgePower(w, delta) {
-      if (inTransition(w)) return
+      if (inTransition(w) || inIntro(w)) return
       if (w.screen !== "play" || w.sim.phase !== "aim" || w.overlay || w.terrain) return
       w.aim.power = clamp(w.aim.power + delta, 0, 1)
       w.aim.active = w.aim.power > 0.03
@@ -1105,7 +1158,7 @@ var OmaSession = (function () {
     }
 
     function setCharging(w, on) {
-      if (inTransition(w)) return
+      if (inTransition(w) || inIntro(w)) return false
       if (w.screen !== "play" || w.overlay || w.terrain) return
       var next = !!on
       // A tap can be released before the next tick. The press itself has to
@@ -1119,6 +1172,7 @@ var OmaSession = (function () {
     }
 
     function restartHole(w) {
+      if (w) w.intro = null
       if (inTransition(w)) return
       if (w.screen !== "play") return
       w.overlay = ""
@@ -1175,6 +1229,7 @@ var OmaSession = (function () {
     }
 
     function advance(w) {
+      if (w) w.intro = null
       if (inTransition(w)) return
       var hole = holeAt(w)
       var course = w.course
@@ -1252,7 +1307,7 @@ var OmaSession = (function () {
     }
 
     function toggleTerrain(w) {
-      if (inTransition(w)) return
+      if (inTransition(w) || inIntro(w)) return false
       if (w.screen !== "play" || w.sim.phase === "rolling") return
       var hole = holeAt(w)
       w.terrain = !w.terrain
@@ -1293,12 +1348,17 @@ var OmaSession = (function () {
     }
 
     function setOverlay(w, name) {
+      if (w && w.intro) w.intro = null
       w.overlay = name || ""
       restOverlay(w)
       bump(w)
     }
 
     function closeOverlay(w) {
+      if (w && w.intro) {
+        w.intro = null
+        bump(w)
+      }
       if (!w.overlay) return false
       // The resting menu is not dismissed. Its own rows are the ways out.
       if (w.overlay === restingName(w) && w.screen === "play" && w.sim && w.sim.phase === "sunk" && w.holeShown) return false
@@ -1317,6 +1377,7 @@ var OmaSession = (function () {
       w.aim.active = false
       w.aim.charging = false
       w.transition = null
+      w.intro = null
       bump(w)
     }
 
@@ -1358,6 +1419,7 @@ var OmaSession = (function () {
       w.transition = null
       w.lastEffect = ""
       placeBall(w, false)
+      beginIntro(w)
       sfx(w, "tick")
     }
 
@@ -1371,6 +1433,7 @@ var OmaSession = (function () {
       w.aim.active = false
       w.aim.charging = false
       w.transition = null
+      w.intro = null
       bump(w)
     }
 
@@ -1862,7 +1925,10 @@ var OmaSession = (function () {
 
     function toggleAnimations(w) {
       w.settings.animations = w.settings.animations === false
-      if (!motionOn(w)) w.transition = null
+      if (!motionOn(w)) {
+        w.transition = null
+        w.intro = null
+      }
       markSave(w)
       bump(w)
     }
@@ -2151,6 +2217,7 @@ var OmaSession = (function () {
       applyBest: applyBest,
       applyCustoms: applyCustoms,
       tick: tick,
+      skipIntro: skipIntro,
       startCourse: startCourse,
       startId: startId,
       placeBall: placeBall,

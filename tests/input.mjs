@@ -9,8 +9,9 @@ const Courses = loadLib("js/Courses.js")
 const Rules = loadLib("js/Rules.js")
 const Session = loadLib("js/Session.js")
 const Motion = loadLib("js/Motion.js")
+const Intro = loadLib("js/Intro.js")
 
-const api = Session.bind({ engine: E, course: Course, rules: Rules, courses: Courses, motion: Motion })
+const api = Session.bind({ engine: E, course: Course, rules: Rules, courses: Courses, motion: Motion, intro: Intro })
 
 let failed = 0
 function fail(msg) {
@@ -28,8 +29,14 @@ function rng(seed) {
 
 // A dead course: on the play screen, no overlay, no transition, and nothing
 // the player can do. Aim, rolling, and hazard all lead somewhere; a sunk ball
-// with no card does not.
+// with no card does not. An intro that can no longer advance (bad duration,
+// or still up more than one 16 ms tick past its duration) is dead too.
 function dead(w) {
+  if (w.intro) {
+    const dur = w.intro.dur
+    const elapsed = Number(w.intro.elapsed) || 0
+    if (!(typeof dur === "number" && isFinite(dur) && dur > 0) || elapsed > dur + 16) return "intro stuck"
+  }
   if (w.screen !== "play") return ""
   if (w.overlay) return ""
   if (w.transition) return ""
@@ -170,5 +177,68 @@ for (const seed of [1, 7, 42, 2026, 99991]) {
   }
 }
 
+// 3. Course intros stay on the side of the menu. Random starts, skips, ticks,
+// and overlay toggles, with animations on, never leave a stuck intro, and a
+// putt works again once the title has had time to finish.
+{
+  const stuck = fresh(1)
+  if (dead(stuck)) fail("a live intro counted as dead")
+  stuck.intro = { effect: "slide", elapsed: 100, dur: 1800, title: "Hyprlinks", sub: "9 holes, par 27", seed: 1 }
+  if (dead(stuck)) fail("an intro inside its duration counted as dead")
+  stuck.intro.elapsed = 1817
+  if (dead(stuck) !== "intro stuck") fail("overdue intro was not dead")
+  api.tick(stuck, 0.016)
+  if (stuck.intro) fail("tick left an intro past its duration")
+  if (dead(stuck)) fail("tick after an overdue intro left " + dead(stuck))
+  stuck.intro = { effect: "slide", elapsed: 0, dur: 0, title: "Hyprlinks", sub: "9 holes, par 27", seed: 1 }
+  if (dead(stuck) !== "intro stuck") fail("a zero duration intro was not dead")
+  api.tick(stuck, 0.016)
+  if (stuck.intro) fail("tick left a zero duration intro")
+}
+
+for (const seed of [1, 7, 42, 2026, 99991]) {
+  const r = rng(seed ^ 0x51ed)
+  const w = fresh(seed)
+  w.settings.animations = true
+  w.reduceMotion = false
+  const course = Courses.byId("builtin-hyprlinks")
+  for (let n = 0; n < 120; n++) {
+    const pick = r()
+    let op = ""
+    if (pick < 0.12) { op = "startCourse"; api.startCourse(w, course, seed) }
+    else if (pick < 0.24) { op = "startId"; api.startId(w, "builtin-hyprlinks", seed) }
+    else if (pick < 0.34) { op = "startPractice"; api.startPractice(w, "builtin-hyprlinks", 0, seed) }
+    else if (pick < 0.46) { op = "skip"; api.skipIntro(w) }
+    else if (pick < 0.58) { op = "set"; api.setOverlay(w, names[Math.floor(r() * names.length)]) }
+    else if (pick < 0.66) { op = "close"; api.closeOverlay(w) }
+    else if (pick < 0.74) { op = "shoot"; w.aim.power = r() < 0.5 ? 0.4 : 0; api.shoot(w) }
+    else if (pick < 0.82) { op = "advance"; api.advance(w) }
+    else if (pick < 0.9) { op = "retry"; api.restartHole(w) }
+    else { op = "tick"; const k = 1 + Math.floor(r() * 40); for (let i = 0; i < k; i++) api.tick(w, 0.016) }
+    api.tick(w, 0.016)
+    const why = dead(w)
+    if (why) {
+      fail("intro seed " + seed + " step " + n + " after " + op + ": " + why)
+      break
+    }
+  }
+  for (let i = 0; i < 200; i++) api.tick(w, 0.016)
+  if (w.transition) {
+    for (let i = 0; i < 80; i++) api.tick(w, 0.016)
+  }
+  api.restartHole(w)
+  for (let i = 0; i < 8; i++) api.tick(w, 0.016)
+  if (w.screen === "play" && w.sim.phase === "aim" && !w.overlay && !w.transition && !w.intro) {
+    w.aim.power = 0.5
+    w.aim.active = true
+    if (!api.shoot(w)) fail("intro seed " + seed + " putt refused after the intro, overlay=" + w.overlay)
+  } else if (w.intro) {
+    fail("intro seed " + seed + " intro still up after the drain")
+  } else if (dead(w)) {
+    fail("intro seed " + seed + " drain left " + dead(w))
+  }
+}
+
 if (failed) process.exit(1)
 console.log("PASS input")
+
