@@ -13,6 +13,20 @@ var OmaEngine = (function () {
   var PREVIEW_STEPS = 52
   var STEP = 1 / 90
   var MAX_SHOT_STEPS = 1080
+  // Weather is a hole roll, not a change to the clear step. Rain and storm
+  // scale every surface friction by RAIN_FRIC. 1.08 is enough to shorten a
+  // roll and still lets the built-in solver finish every hole. Storm gusts
+  // around the seeded mph. Gusty raises that base, then uses the same gust.
+  // Fog and penguins do not enter the weather step.
+  var RAIN_FRIC = 1.08
+  var GUST_FRAC = 0.18
+  var GUST_RATE = 1.7
+  var MPH_CAP = 14
+  var GUSTY_SCALE = 1.15
+  var GUSTY_ADD = 1
+  var BAD_RATE = 1 / 14
+  var PENGUIN_RATE = 1 / 50
+  var BAD_KINDS = ["rain", "storm", "gusty", "fog"]
 
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v) }
 
@@ -128,6 +142,71 @@ var OmaEngine = (function () {
     return impact
   }
 
+  function affectsPhysics(weather) {
+    var t = weather && weather.type
+    return t === "rain" || t === "storm" || t === "gusty"
+  }
+
+  function gustBase(mph, type) {
+    var base = mph > 0 ? mph : 0
+    if (type === "gusty") {
+      base = base * GUSTY_SCALE + GUSTY_ADD
+      if (base > MPH_CAP) base = MPH_CAP
+    }
+    return base
+  }
+
+  // mph(t) = clamp(base * (1 + GUST_FRAC * sin(t * GUST_RATE + phase)), 0, MPH_CAP).
+  // phase comes from the hole weather seed. t is sim time, never wall time.
+  function liveWind(wind, weather, time) {
+    var angle = wind && wind.angle ? wind.angle : 0
+    var mph = wind && wind.mph ? wind.mph : 0
+    var type = weather && weather.type
+    if (type !== "storm" && type !== "gusty") return { angle: angle, mph: mph }
+    var base = gustBase(mph, type)
+    var phase = weather && typeof weather.phase === "number" ? weather.phase : 0
+    var t = typeof time === "number" && isFinite(time) ? time : 0
+    var next = base * (1 + GUST_FRAC * Math.sin(t * GUST_RATE + phase))
+    if (next < 0) next = 0
+    if (next > MPH_CAP) next = MPH_CAP
+    return { angle: angle, mph: next }
+  }
+
+  function holeWeatherSeed(courseId, holeIndex, roundSeed) {
+    return hashSeed("wx|" + String(courseId) + "#" + holeIndex + "#" + (roundSeed >>> 0))
+  }
+
+  function holePenguinSeed(courseId, holeIndex, roundSeed) {
+    return hashSeed("pg|" + String(courseId) + "#" + holeIndex + "#" + (roundSeed >>> 0))
+  }
+
+  function gustPhase(seed) {
+    return mulberry32((seed + 0x9e3779b9) >>> 0)() * Math.PI * 2
+  }
+
+  // First draw is the 1/14 bad-weather roll. The second picks the kind.
+  // Penguins are a separate seed. They replace the kind when both hit.
+  function rollHoleWeather(courseId, holeIndex, roundSeed) {
+    var seed = holeWeatherSeed(courseId, holeIndex, roundSeed)
+    var rng = mulberry32(seed)
+    var bad = rng() < BAD_RATE
+    var kind = "clear"
+    if (bad) {
+      var idx = Math.floor(rng() * BAD_KINDS.length)
+      if (idx < 0 || idx >= BAD_KINDS.length) idx = 0
+      kind = BAD_KINDS[idx]
+    }
+    var penguins = mulberry32(holePenguinSeed(courseId, holeIndex, roundSeed))() < PENGUIN_RATE
+    return {
+      type: penguins ? "penguins" : kind,
+      kind: kind,
+      bad: bad,
+      penguins: penguins,
+      seed: seed,
+      phase: gustPhase(seed)
+    }
+  }
+
   function resolveCup(hole, ball, x0, y0) {
     var cx = hole.cup.x
     var cy = hole.cup.y
@@ -147,7 +226,8 @@ var OmaEngine = (function () {
     return "lip"
   }
 
-  function stepBall(hole, ball, wind, dt) {
+  function stepBall(hole, ball, wind, dt, weather, simTime) {
+    if (affectsPhysics(weather)) return stepBallWeather(hole, ball, wind, dt, weather, simTime)
     var before = surfaceAt(hole, ball.x, ball.y)
     var g = sampleGradient(hole, ball.x, ball.y)
     var ax = -SLOPE * g.dhdx + Math.cos(wind.angle) * wind.mph * WIND_K
@@ -221,7 +301,85 @@ var OmaEngine = (function () {
     }
   }
 
-  function predict(hole, ball, angle, power, wind) {
+  // Same integrator as the clear step. Friction and wind differ. REST, SLOPE,
+  // and launch speed do not.
+  function stepBallWeather(hole, ball, wind, dt, weather, simTime) {
+    var before = surfaceAt(hole, ball.x, ball.y)
+    var g = sampleGradient(hole, ball.x, ball.y)
+    var live = liveWind(wind, weather, simTime || 0)
+    var ax = -SLOPE * g.dhdx + Math.cos(live.angle) * live.mph * WIND_K
+    var ay = -SLOPE * g.dhdy + Math.sin(live.angle) * live.mph * WIND_K
+    var mul = (weather.type === "rain" || weather.type === "storm") ? RAIN_FRIC : 1
+    var fr = (FRIC[before] || 1.62) * mul
+    var speed0 = Math.hypot(ball.vx, ball.vy)
+    if (speed0 < 0.075) {
+      var a = Math.hypot(ax, ay)
+      if (a <= fr) {
+        ball.vx = 0
+        ball.vy = 0
+        return { rest: true, sunk: false, hazard: null, impact: 0, lip: false, sandEnter: false, surface: before }
+      }
+      ax -= (fr * ax) / a
+      ay -= (fr * ay) / a
+    } else {
+      ax -= (fr * ball.vx) / speed0
+      ay -= (fr * ball.vy) / speed0
+    }
+    ax -= LINEAR * ball.vx
+    ay -= LINEAR * ball.vy
+    ball.vx += ax * dt
+    ball.vy += ay * dt
+    var sp = Math.hypot(ball.vx, ball.vy)
+    if (sp > MAX_SPEED) {
+      ball.vx = (ball.vx / sp) * MAX_SPEED
+      ball.vy = (ball.vy / sp) * MAX_SPEED
+      sp = MAX_SPEED
+    }
+    var x0 = ball.x
+    var y0 = ball.y
+    ball.x += ball.vx * dt
+    ball.y += ball.vy * dt
+    ball.spin += sp * dt * 6
+    var impact = resolveWalls(hole, ball)
+    var cup = resolveCup(hole, ball, x0, y0)
+    if (cup === "sink") {
+      ball.x = hole.cup.x
+      ball.y = hole.cup.y
+      ball.vx = 0
+      ball.vy = 0
+      return { rest: false, sunk: true, hazard: null, impact: impact, lip: false, sandEnter: false, surface: before }
+    }
+    var after = surfaceAt(hole, ball.x, ball.y)
+    if (after === "water") {
+      ball.vx = 0
+      ball.vy = 0
+      return { rest: false, sunk: false, hazard: "water", impact: impact, lip: cup === "lip", sandEnter: false, surface: after }
+    }
+    if (after === "void") {
+      ball.vx = 0
+      ball.vy = 0
+      return { rest: false, sunk: false, hazard: "oob", impact: impact, lip: cup === "lip", sandEnter: false, surface: after }
+    }
+    var speed = Math.hypot(ball.vx, ball.vy)
+    var g2 = sampleGradient(hole, ball.x, ball.y)
+    var holdAx = -SLOPE * g2.dhdx + Math.cos(live.angle) * live.mph * WIND_K
+    var holdAy = -SLOPE * g2.dhdy + Math.sin(live.angle) * live.mph * WIND_K
+    var fr2 = (FRIC[after] || (FRIC[before] || 1.62)) * mul
+    if (speed < 0.07 && Math.hypot(holdAx, holdAy) <= fr2) {
+      ball.vx = 0
+      ball.vy = 0
+      return {
+        rest: true, sunk: false, hazard: null, impact: impact, lip: cup === "lip",
+        sandEnter: before !== "sand" && after === "sand", surface: after
+      }
+    }
+    return {
+      rest: false, sunk: false, hazard: null, impact: impact, lip: cup === "lip",
+      sandEnter: before !== "sand" && after === "sand", surface: after
+    }
+  }
+
+  function predict(hole, ball, angle, power, wind, weather, startTime) {
     var speed = launchSpeed(power)
     var b = {
       x: ball.x, y: ball.y,
@@ -229,8 +387,11 @@ var OmaEngine = (function () {
     }
     var pts = [{ x: b.x, y: b.y }]
     var end = "roll"
+    var t = typeof startTime === "number" ? startTime : 0
+    var use = affectsPhysics(weather)
     for (var i = 0; i < PREVIEW_STEPS; i++) {
-      var r = stepBall(hole, b, wind, STEP)
+      var r = use ? stepBall(hole, b, wind, STEP, weather, t) : stepBall(hole, b, wind, STEP)
+      if (use) t += STEP
       if (r.sunk) { end = "sink"; break }
       if (i % 3 === 0) pts.push({ x: b.x, y: b.y })
       if (r.hazard) { end = "hazard"; break }
@@ -258,7 +419,7 @@ var OmaEngine = (function () {
   }
 
   // Run one shot at a fixed step until it ends. `frameDt` only batches steps.
-  function playShot(hole, x, y, angle, power, wind, frameDt) {
+  function playShot(hole, x, y, angle, power, wind, frameDt, weather, startTime) {
     var speed = launchSpeed(power)
     var ball = {
       x: x, y: y,
@@ -269,12 +430,15 @@ var OmaEngine = (function () {
     var frames = 0
     var ended = null
     var dt = frameDt > 0 ? frameDt : STEP
+    var t = typeof startTime === "number" ? startTime : 0
+    var use = affectsPhysics(weather)
     while (frames++ < 8000 && !ended) {
       acc += dt
       var guard = 0
       while (acc >= STEP - 1e-12 && guard++ < 64) {
         acc -= STEP
-        var r = stepBall(hole, ball, wind, STEP)
+        var r = use ? stepBall(hole, ball, wind, STEP, weather, t) : stepBall(hole, ball, wind, STEP)
+        if (use) t += STEP
         pts.push(ball.x, ball.y)
         if (r.sunk || r.hazard || r.rest) { ended = r; break }
         if (pts.length >= MAX_SHOT_STEPS) { ended = r; break }
@@ -284,7 +448,7 @@ var OmaEngine = (function () {
   }
 
   // Same integration as playShot, without storing the trajectory.
-  function simulate(hole, x, y, angle, power, wind) {
+  function simulate(hole, x, y, angle, power, wind, weather, startTime) {
     var speed = launchSpeed(power)
     var ball = {
       x: x, y: y,
@@ -292,9 +456,12 @@ var OmaEngine = (function () {
     }
     var ended = null
     var steps = 0
+    var t = typeof startTime === "number" ? startTime : 0
+    var use = affectsPhysics(weather)
     while (steps < MAX_SHOT_STEPS && !ended) {
       steps++
-      var r = stepBall(hole, ball, wind, STEP)
+      var r = use ? stepBall(hole, ball, wind, STEP, weather, t) : stepBall(hole, ball, wind, STEP)
+      if (use) t += STEP
       if (r.sunk || r.hazard || r.rest) ended = r
     }
     return { ball: ball, result: ended, steps: steps }
@@ -520,6 +687,20 @@ var OmaEngine = (function () {
     mulberry32: mulberry32,
     seededWind: seededWind,
     holeWindSeed: holeWindSeed,
+    holeWeatherSeed: holeWeatherSeed,
+    holePenguinSeed: holePenguinSeed,
+    rollHoleWeather: rollHoleWeather,
+    liveWind: liveWind,
+    gustBase: gustBase,
+    affectsPhysics: affectsPhysics,
+    RAIN_FRIC: RAIN_FRIC,
+    GUST_FRAC: GUST_FRAC,
+    GUST_RATE: GUST_RATE,
+    MPH_CAP: MPH_CAP,
+    GUSTY_SCALE: GUSTY_SCALE,
+    GUSTY_ADD: GUSTY_ADD,
+    BAD_RATE: BAD_RATE,
+    PENGUIN_RATE: PENGUIN_RATE,
     fnv: fnv,
     reachable: reachable,
     corridor: corridor,

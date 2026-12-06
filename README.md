@@ -9,7 +9,7 @@ OmaPutt is theme-colored mini-golf for the Omarchy bar, a resizable window, and 
 - Three built-in courses, plus custom courses you edit or import.
 - Drag back from the ball to putt, or play a whole round from the keyboard.
 - The bar panel matches the hole, so a tall green does not leave empty sides.
-- The window and full screen include the tile editor, and a play zoom that follows the pointer. The panel plays and picks courses, and does not zoom.
+- The window and full screen include the tile editor, and a play zoom that follows the pointer. Zoomed play also shows the slope and the wind more clearly. The panel plays and picks courses, and does not zoom.
 - Sounds are synthesized in the repo and start muted.
 - Best scores and courses stay in `~/.local/state/omarchy/omaputt/`.
 
@@ -69,7 +69,7 @@ omarchy-shell io.github.07dcolem.omaputt close
 | Drag back from the ball, release to putt | Play |
 | Click a button | Menus, HUD, editor |
 | Drag to pan, wheel to zoom | Terrain view |
-| Zoom button, then move the pointer | Play zoom in the window and full screen. The wheel changes the level. |
+| Zoom button, then move the pointer | Play zoom in the window and full screen. The wheel changes the level. Slope lines, downhill marks, and the wind are easier to see. |
 | Paint with the current tool | Editor |
 
 ### Keyboard, play
@@ -83,7 +83,7 @@ omarchy-shell io.github.07dcolem.omaputt close
 | R | Retry the hole. |
 | N | Next hole, from the hole-done card. |
 | T | Terrain view. Arrow keys pan. `+` / `-` zoom the terrain. |
-| Z | Zoom the playfield in the window and full screen. The panel ignores Z. |
+| Z | Zoom the playfield in the window and full screen. The panel ignores Z. Zoom shows slope lines, downhill marks, drifting wind, and a larger wind arrow at the edge of the view. |
 | `+` / `-` or the wheel | When play zoom is on, change it from 1.5× to 3×. In terrain view, zoom the terrain. |
 | M | Mute or unmute. The HUD shows Muted while sound is off. |
 | P | Pause menu. |
@@ -96,11 +96,13 @@ omarchy-shell io.github.07dcolem.omaputt close
 
 Tab and Shift+Tab move focus. Arrow keys move within a list. Enter or Space activates the focused control. The focus ring uses the theme palette and stays at least 3:1 against its background.
 
-The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. The hole-done card shows strokes, par, and the score word.
+The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. Zoomed play uses a lighter version of that slope drawing, plus small downhill marks, streaks that drift with the wind, and a wind arrow at the edge of the view. The hole-done card shows strokes, par, and the score word.
+
+Most holes are clear. Some roll rain, a storm, gusty wind, or fog for that hole in the round. Rain shortens the roll a little. A storm does that and moves the wind while you play. Gusty wind is stronger and moves the same way. Fog hides the far part of the aim line. The HUD names the condition next to the wind, and says nothing extra on a clear hole. Rarely, something stranger shows up. **Weather** in Settings is on until you turn it off. Off plays every hole in the clear. When Omarchy has animations turned off, the moving rain, wind streaks, flashes, and that stranger stop, and the label and the fog veil stay.
 
 ### Settings
 
-Settings is in the course list. Shake and mute apply to the round. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, removes the icon only if the saved checksum still matches, and drops the icon records. When the hicolor icon index is present, the icon cache is refreshed. That refresh never blocks the toggle.
+Settings is in the course list. Shake, mute, and weather apply to the round. **Weather** is on until you turn it off. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, removes the icon only if the saved checksum still matches, and drops the icon records. When the hicolor icon index is present, the icon cache is refreshed. That refresh never blocks the toggle.
 
 The launcher works only while the Omarchy shell is running. `omarchy-shell` forwards the open request to the shell. It does not start the shell. If `omaputt.png` is already someone else's file, the icon is installed as `omaputt-plugin` instead. If that name is taken too, the launcher entry uses a generic icon and the other files are left alone.
 

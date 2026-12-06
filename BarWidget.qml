@@ -145,6 +145,7 @@ BarWidget {
         fontFamily: root.service ? root.service.fontFamily : Commons.Style.fontFamily
         allowEditor: false
         hostName: "panel"
+        reduceMotion: root.service ? root.service.reduceMotion : false
         active: gamePanel.open
         inboxNames: root.service ? root.service.inboxNames : []
         onCloseRequested: panelHost.close()

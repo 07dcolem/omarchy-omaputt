@@ -19,3 +19,5 @@
 - The course picker offers Edit a copy before a round is loaded. It copies the highlighted course, or the last course when nothing is highlighted. The panel still cannot edit.
 - The bar panel sizes to the current hole, so the field meets the side edges. A wide hole shortens the panel instead of leaving side gaps. With no hole loaded, the panel stays a compact card.
 - The window and full screen can zoom the playfield with Z or the Zoom button. The view follows the pointer, and follows the ball when the pointer is still. The panel does not zoom. Esc leaves zoom before it closes an overlay or the surface.
+- Zoomed play shows stronger slope shading, contour lines, and downhill marks, plus wind drifting across the green and a larger wind arrow at the edge of the view.
+- Each hole can roll weather for the round. Most holes stay clear. Rain shortens the roll a little, storms add gusts, gusty wind runs stronger, and fog hides the far aim line. Settings includes Weather, on by default. Off keeps every hole clear. The HUD names the condition next to the wind. Rarely, something stranger falls on the green.

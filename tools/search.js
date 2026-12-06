@@ -28,8 +28,8 @@ function makeSearch(E) {
     return aims
   }
 
-  function consider(hole, x, y, wind, base, off, power, path) {
-    var shot = E.simulate(hole, x, y, base + off, power, wind)
+  function consider(hole, x, y, wind, base, off, power, path, weather) {
+    var shot = E.simulate(hole, x, y, base + off, power, wind, weather, 0)
     var r = shot.result || {}
     var bx = shot.ball.x
     var by = shot.ball.y
@@ -63,7 +63,7 @@ function makeSearch(E) {
     return false
   }
 
-  function bestShot(hole, x, y, wind, path) {
+  function bestShot(hole, x, y, wind, path, weather) {
     var cupD = cupDist(hole, x, y)
     var aims = aimsFrom(hole, x, y, path)
     var powers = cupD < 2.4
@@ -76,7 +76,7 @@ function makeSearch(E) {
       for (var deg = -18; deg <= 18; deg += 6) {
         var off = deg * Math.PI / 180
         for (var p = 0; p < powers.length; p++) {
-          var cand = consider(hole, x, y, wind, base, off, powers[p], path)
+          var cand = consider(hole, x, y, wind, base, off, powers[p], path, weather)
           if (!best || cand.cost < best.cost) best = cand
         }
       }
@@ -85,7 +85,7 @@ function makeSearch(E) {
   }
 
   // Greedy multi-shot. Returns the stroke count, or null if it does not sink.
-  function solveHole(hole, wind, maxStrokes, log) {
+  function solveHole(hole, wind, maxStrokes, log, weather) {
     var path = E.fairCorridor ? E.fairCorridor(hole) : E.corridor(hole)
     var x = hole.tee.x
     var y = hole.tee.y
@@ -99,7 +99,7 @@ function makeSearch(E) {
         return null
       }
       seen[key] = 1
-      var pick = bestShot(hole, x, y, calm, path)
+      var pick = bestShot(hole, x, y, calm, path, weather)
       if (!pick) return null
       strokes++
       if (log) log({
@@ -118,7 +118,7 @@ function makeSearch(E) {
 
   // Sensible tee shots: aim within ±35° of the cup or of the next corridor
   // waypoint, power across the useful range. rng is mulberry32-style [0,1).
-  function sampleTee(hole, wind, count, rng) {
+  function sampleTee(hole, wind, count, rng, weather) {
     var path = E.fairCorridor ? E.fairCorridor(hole) : E.corridor(hole)
     var next = null
     for (var i = 0; i < path.length; i++) {
@@ -137,7 +137,7 @@ function makeSearch(E) {
       var base = rng() < 0.5 ? toCup : toNext
       var ang = base + (rng() * 2 - 1) * span
       var power = 0.22 + rng() * 0.78
-      var shot = E.simulate(hole, hole.tee.x, hole.tee.y, ang, power, calm)
+      var shot = E.simulate(hole, hole.tee.x, hole.tee.y, ang, power, calm, weather, 0)
       var r = shot.result || {}
       if (r.sunk) { holed++; green++; continue }
       if (r.hazard) { hazard++; continue }

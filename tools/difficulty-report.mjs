@@ -127,7 +127,14 @@ export function check(report) {
 export function writeReport(markdown) {
   const file = path.join(root, "docs", "difficulty.md")
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, markdown)
+  let extra = ""
+  if (fs.existsSync(file)) {
+    const prev = fs.readFileSync(file, "utf8")
+    const at = prev.indexOf("## Weather\n")
+    if (at >= 0) extra = prev.slice(at)
+  }
+  const body = markdown.endsWith("\n") ? markdown : markdown + "\n"
+  fs.writeFileSync(file, extra ? body + extra : body)
   return file
 }
 
@@ -136,7 +143,10 @@ export function main() {
   const markdown = toMarkdown(report)
   const file = writeReport(markdown)
   process.stdout.write(markdown)
-  if (fs.readFileSync(file, "utf8") !== markdown) {
+  const written = fs.readFileSync(file, "utf8")
+  const at = written.indexOf("## Weather\n")
+  const head = at >= 0 ? written.slice(0, at) : written
+  if (head !== markdown) {
     console.error("FAIL difficulty file mismatch")
     return 1
   }

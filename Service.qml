@@ -23,6 +23,7 @@ Item {
   property var inboxNames: []
   readonly property var colors: theme.colors
   readonly property string fontFamily: Commons.Style.fontFamily
+  readonly property bool reduceMotion: Commons.Style.reduceMotion
   readonly property color windowColor: colors && colors.void ? colors.void : Commons.Color.background
 
   property var inboxRows: []
@@ -875,6 +876,7 @@ Item {
       fontFamily: root.fontFamily
       allowEditor: true
       hostName: "window"
+      reduceMotion: root.reduceMotion
       active: root.surface === "window"
       inboxNames: root.inboxNames
       onCloseRequested: root.close()

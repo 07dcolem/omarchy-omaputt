@@ -45,9 +45,12 @@ var OmaSession = (function () {
         scores: [],
         best: {},
         customs: [],
-        settings: { muted: true, shake: true, launcher: false, lastCourse: "builtin-hyprlinks" },
+        settings: { muted: true, shake: true, launcher: false, weather: true, lastCourse: "builtin-hyprlinks" },
         sim: { ball: { x: 1, y: 1, vx: 0, vy: 0, spin: 0 }, phase: "aim", strokes: 0, hazardKind: "", trail: [] },
         wind: { angle: 0, mph: 0 },
+        weather: { type: "clear", kind: "clear", bad: false, penguins: false, seed: 0, phase: 0 },
+        simTime: 0,
+        penguins: [],
         roundSeed: 1,
         aim: { active: false, angle: -Math.PI / 2, power: 0, charging: false },
         terrain: false,
@@ -92,6 +95,7 @@ var OmaSession = (function () {
       if (typeof raw.muted === "boolean") w.settings.muted = raw.muted
       if (typeof raw.shake === "boolean") w.settings.shake = raw.shake
       if (typeof raw.launcher === "boolean") w.settings.launcher = raw.launcher
+      if (typeof raw.weather === "boolean") w.settings.weather = raw.weather
       if (typeof raw.lastCourse === "string" && raw.lastCourse.length <= 64 && raw.lastCourse.indexOf("/") < 0)
         w.settings.lastCourse = raw.lastCourse
     }
@@ -138,6 +142,80 @@ var OmaSession = (function () {
       return E.seededWind(hole, !!w.course.windForward, seed)
     }
 
+    function weatherFor(w) {
+      if (!w.settings || w.settings.weather === false || !w.course)
+        return { type: "clear", kind: "clear", bad: false, penguins: false, seed: 0, phase: 0 }
+      return E.rollHoleWeather(w.course.id, w.holeIndex, w.roundSeed)
+    }
+
+    function shownWind(w) {
+      var type = w.weather && w.weather.type
+      if (type === "storm" || type === "gusty") return E.liveWind(w.wind, w.weather, w.simTime || 0)
+      return w.wind
+    }
+
+    function spawnPenguins(w, hole) {
+      var n = 3
+      var rng = E.mulberry32((w.weather && w.weather.seed) || 1)
+      var cols = hole.cols || 8
+      var list = []
+      for (var i = 0; i < n; i++) {
+        list.push({
+          x: rng() * cols,
+          y: -0.6 - rng() * 5,
+          vx: (rng() - 0.5) * 0.35,
+          vy: 1.5 + rng() * 1.3,
+          rot: rng() * Math.PI * 2,
+          vr: (rng() - 0.5) * 2.6,
+          state: "fall",
+          land: rng() < 0.45,
+          walk: rng() < 0.5 ? -1 : 1
+        })
+      }
+      w.penguins = list
+    }
+
+    function tickPenguins(w, hole, dt) {
+      if (!w.weather || w.weather.type !== "penguins" || !hole) {
+        if (w.penguins && w.penguins.length) w.penguins = []
+        return
+      }
+      if (w.overlay || w.screen !== "play") return
+      if (!w.penguins || !w.penguins.length) spawnPenguins(w, hole)
+      var cols = hole.cols
+      var rows = hole.rows
+      var list = w.penguins
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i]
+        if (p.state === "walk") {
+          p.x += p.walk * 1.15 * dt
+          p.rot = Math.sin((w.simTime || 0) * 9 + i) * 0.18
+          p.y = rows - 0.62
+          if (p.x < -1.2 || p.x > cols + 1.2) {
+            p.state = "fall"
+            p.x = (Math.abs(p.x) * 1.7 + i) % cols
+            p.y = -1.2
+            p.vy = 1.5 + (i % 3) * 0.4
+            p.rot = i
+          }
+        } else {
+          p.x += p.vx * dt
+          p.y += p.vy * dt
+          p.rot += p.vr * dt
+          if (p.land && p.y >= rows - 0.55) {
+            p.state = "walk"
+            p.y = rows - 0.62
+            p.rot = 0
+          } else if (p.y > rows + 1.4) {
+            p.x = (p.x + cols * 0.37 + i) % cols
+            if (p.x < 0) p.x += cols
+            p.y = -1.1 - (i % 2)
+            p.vy = 1.4 + (i % 4) * 0.25
+          }
+        }
+      }
+    }
+
     function placeBall(w, keepWind) {
       var hole = holeAt(w)
       if (!hole) return
@@ -151,6 +229,9 @@ var OmaSession = (function () {
       }
       w.shotOrigin = { x: spot.x, y: spot.y }
       if (!keepWind) w.wind = windFor(w, hole)
+      w.weather = weatherFor(w)
+      w.simTime = 0
+      w.penguins = []
       var ang = Math.atan2(hole.cup.y - spot.y, hole.cup.x - spot.x)
       w.aim = { active: false, angle: ang, power: 0, charging: false }
       w.sinkT = 0
@@ -198,7 +279,10 @@ var OmaSession = (function () {
     }
 
     function stepOnce(w, hole) {
-      var res = E.stepBall(hole, w.sim.ball, w.wind, STEP)
+      var res
+      if (E.affectsPhysics(w.weather)) res = E.stepBall(hole, w.sim.ball, w.wind, STEP, w.weather, w.simTime || 0)
+      else res = E.stepBall(hole, w.sim.ball, w.wind, STEP)
+      w.simTime = (w.simTime || 0) + STEP
       w.rollSteps++
       var trail = w.sim.trail
       trail.push({ x: w.sim.ball.x, y: w.sim.ball.y })
@@ -266,6 +350,8 @@ var OmaSession = (function () {
         w.aim.active = w.aim.power > 0.03
       }
       var hole = holeAt(w)
+      if (w.screen === "play" && !w.overlay && hole && w.sim.phase !== "rolling")
+        w.simTime = (w.simTime || 0) + dt
       if (w.screen === "play" && !w.overlay && hole && w.sim.phase === "rolling") {
         w.acc += dt
         var n = 0
@@ -301,7 +387,9 @@ var OmaSession = (function () {
         }
       }
       if (w.screen === "play" && hole && w.sim.phase === "aim" && w.aim.active && !w.terrain && !w.overlay && w.aim.power > 0.03) {
-        var prev = E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind)
+        var prev = E.affectsPhysics(w.weather)
+          ? E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind, w.weather, w.simTime || 0)
+          : E.predict(hole, w.sim.ball, w.aim.angle, w.aim.power, w.wind)
         w.preview = prev.pts
         w.previewEnd = prev.end
       } else if (!w.aim.active) {
@@ -315,6 +403,7 @@ var OmaSession = (function () {
         p.y += p.vy * dt
         if (p.life <= 0) w.particles.splice(i, 1)
       }
+      if (hole) tickPenguins(w, hole, dt)
     }
 
     function shoot(w) {
@@ -893,6 +982,16 @@ var OmaSession = (function () {
       bump(w)
     }
 
+    function toggleWeather(w) {
+      w.settings.weather = w.settings.weather === false
+      if (w.course && w.screen === "play") {
+        w.weather = weatherFor(w)
+        w.penguins = []
+      }
+      markSave(w)
+      bump(w)
+    }
+
     function toggleLauncher(w) {
       w.settings.launcher = w.settings.launcher !== true
       w.launcherRequest = w.settings.launcher ? "on" : "off"
@@ -1011,6 +1110,7 @@ var OmaSession = (function () {
           muted: !!w.settings.muted,
           shake: w.settings.shake !== false,
           launcher: w.settings.launcher === true,
+          weather: w.settings.weather !== false,
           lastCourse: w.settings.lastCourse || ""
         },
         best: { version: 1, best: w.best },
@@ -1057,6 +1157,14 @@ var OmaSession = (function () {
           totalPar += w.course.holes[i].par
         }
       }
+      var liveWind = shownWind(w)
+      var wtype = w.weather && w.weather.type ? w.weather.type : "clear"
+      var wlabel = ""
+      if (wtype === "rain") wlabel = "Rain"
+      else if (wtype === "storm") wlabel = "Storm"
+      else if (wtype === "gusty") wlabel = "Gusty"
+      else if (wtype === "fog") wlabel = "Fog"
+      else if (wtype === "penguins") wlabel = "Raining penguins"
       var done = 0
       for (var s = 0; s < w.scores.length; s++) done += w.scores[s] || 0
       var live = w.sim.strokes > 0 && w.screen === "play"
@@ -1078,9 +1186,15 @@ var OmaSession = (function () {
         scores: w.scores.slice(),
         pars: pars,
         names: names,
-        windMph: w.wind.mph,
-        windAngle: w.wind.angle,
-        windText: R.windText(w.wind.angle, w.wind.mph),
+        windMph: liveWind.mph,
+        windAngle: liveWind.angle,
+        windText: R.windText(liveWind.angle, liveWind.mph),
+        weather: wtype,
+        weatherLabel: wlabel,
+        weatherOn: w.settings.weather !== false,
+        weatherPhase: (w.weather && typeof w.weather.phase === "number") ? w.weather.phase : 0,
+        weatherSeed: (w.weather && typeof w.weather.seed === "number") ? w.weather.seed : 0,
+        simTime: w.simTime || 0,
         terrain: w.terrain,
         phase: w.sim.phase,
         lie: w.lastLie,
@@ -1154,6 +1268,7 @@ var OmaSession = (function () {
       setPar: setPar,
       toggleMute: toggleMute,
       toggleShake: toggleShake,
+      toggleWeather: toggleWeather,
       toggleLauncher: toggleLauncher,
       takeLauncherRequest: takeLauncherRequest,
       importText: importText,

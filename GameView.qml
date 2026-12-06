@@ -112,6 +112,17 @@ Item {
   property real playPointerQuiet: 1000
   property bool playDragging: false
   readonly property bool playZoomLive: playZoomOn && hostName !== "panel" && screenName === "play" && !terrainOn
+  property bool reduceMotion: false
+  property bool weatherOn: true
+  property string weatherType: "clear"
+  property string weatherLabel: ""
+  property real weatherPhase: 0
+  // Hash seed stays a JS number. A QML real would round it past 2^24.
+  property var weatherSeed: 0
+  property real simTime: 0
+  property var penguinBits: []
+  property real zoomWindX: 8
+  property real zoomWindY: 8
   readonly property int panelLogo: LayoutJs.OmaLayout.LOGO
   readonly property bool panelHaveHole: cols >= 4 && rows >= 4
   readonly property var panelFit: LayoutJs.OmaLayout.panelContent({
@@ -216,6 +227,7 @@ Item {
     // aim is visible before the player charges.
     var stub = Math.max(dot * 4.2, tile * 0.95)
     var len = Math.max(stub, power * tile * 5.2)
+    if (root.weatherType === "fog") len = Math.min(len, Math.max(stub, tile * 1.55))
     var wing = Math.max(dot * 1.8, 8)
     var gap = dot * 1.45
     var start = Math.max(dot, tile * 0.24)
@@ -255,7 +267,344 @@ Item {
     tip(1, ink)
   }
 
+  function farEnough(x, y, tile) {
+    var gap = tile * 0.62
+    var dx = x - ballX * tile
+    var dy = y - ballY * tile
+    if (dx * dx + dy * dy < gap * gap) return false
+    dx = x - cupX * tile
+    dy = y - cupY * tile
+    return dx * dx + dy * dy >= gap * gap
+  }
+
+  function paintPenguin(ctx, x, y, size, rot, pal) {
+    if (!ctx || !pal) return
+    var s = size > 2 ? size : 8
+    var ink = pal.text || "#222222"
+    var belly = pal.ball || "#f4f4f4"
+    var beak = pal.flag || pal.accent || ink
+    var edge = pal.aimHalo || pal.ballRing || ink
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(rot || 0)
+    ctx.fillStyle = edge
+    ctx.beginPath()
+    ctx.save()
+    ctx.scale(0.82, 1.15)
+    ctx.arc(0, s * 0.06, s * 0.42, 0, Math.PI * 2)
+    ctx.restore()
+    ctx.fill()
+    ctx.fillStyle = ink
+    ctx.beginPath()
+    ctx.save()
+    ctx.scale(0.78, 1.12)
+    ctx.arc(0, s * 0.08, s * 0.32, 0, Math.PI * 2)
+    ctx.restore()
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(0, -s * 0.32, s * 0.2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = belly
+    ctx.beginPath()
+    ctx.save()
+    ctx.scale(0.7, 1.15)
+    ctx.arc(0, s * 0.16, s * 0.16, 0, Math.PI * 2)
+    ctx.restore()
+    ctx.fill()
+    ctx.fillStyle = beak
+    ctx.beginPath()
+    ctx.moveTo(s * 0.08, -s * 0.34)
+    ctx.lineTo(s * 0.38, -s * 0.28)
+    ctx.lineTo(s * 0.08, -s * 0.22)
+    ctx.closePath()
+    ctx.fill()
+    ctx.beginPath()
+    ctx.moveTo(-s * 0.18, s * 0.42)
+    ctx.lineTo(-s * 0.02, s * 0.42)
+    ctx.lineTo(-s * 0.16, s * 0.58)
+    ctx.closePath()
+    ctx.fill()
+    ctx.beginPath()
+    ctx.moveTo(s * 0.02, s * 0.42)
+    ctx.lineTo(s * 0.18, s * 0.42)
+    ctx.lineTo(s * 0.16, s * 0.58)
+    ctx.closePath()
+    ctx.fill()
+    ctx.fillStyle = belly
+    ctx.fillRect(-s * 0.06, -s * 0.38, Math.max(1, s * 0.07), Math.max(1, s * 0.07))
+    ctx.restore()
+  }
+
+  function paintWeatherIcon(ctx) {
+    if (!ctx || !weatherMark) return
+    ctx.reset()
+    var w = weatherMark.width
+    var h = weatherMark.height
+    if (w < 2 || h < 2) return
+    var ink = tone("wind")
+    var alt = tone("text")
+    if (!ink || ink === "transparent") ink = alt
+    if (!ink || ink === "transparent") return
+    ctx.strokeStyle = ink
+    ctx.fillStyle = ink
+    ctx.lineWidth = Math.max(1, w * 0.12)
+    ctx.lineCap = "round"
+    if (weatherType === "penguins") {
+      paintPenguin(ctx, w * 0.5, h * 0.55, h * 0.78, 0, colors || {})
+      return
+    }
+    if (weatherType === "fog") {
+      ctx.strokeStyle = alt && alt !== "transparent" ? alt : ink
+      for (var i = 0; i < 3; i++) {
+        ctx.beginPath()
+        ctx.moveTo(w * 0.14, h * (0.28 + i * 0.22))
+        ctx.lineTo(w * (i === 1 ? 0.86 : 0.72), h * (0.28 + i * 0.22))
+        ctx.stroke()
+      }
+      return
+    }
+    if (weatherType === "gusty") {
+      ctx.beginPath()
+      ctx.moveTo(w * 0.08, h * 0.34)
+      ctx.lineTo(w * 0.78, h * 0.34)
+      ctx.moveTo(w * 0.22, h * 0.62)
+      ctx.lineTo(w * 0.92, h * 0.62)
+      ctx.stroke()
+      return
+    }
+    ctx.beginPath()
+    ctx.moveTo(w * 0.3, h * 0.12)
+    ctx.lineTo(w * 0.16, h * 0.55)
+    ctx.moveTo(w * 0.55, h * 0.18)
+    ctx.lineTo(w * 0.41, h * 0.7)
+    ctx.moveTo(w * 0.8, h * 0.22)
+    ctx.lineTo(w * 0.66, h * 0.84)
+    ctx.stroke()
+    if (weatherType === "storm") {
+      ctx.fillStyle = tone("flag")
+      if (!ctx.fillStyle || ctx.fillStyle === "transparent") ctx.fillStyle = ink
+      ctx.beginPath()
+      ctx.moveTo(w * 0.58, h * 0.06)
+      ctx.lineTo(w * 0.34, h * 0.5)
+      ctx.lineTo(w * 0.5, h * 0.5)
+      ctx.lineTo(w * 0.36, h * 0.94)
+      ctx.lineTo(w * 0.8, h * 0.38)
+      ctx.lineTo(w * 0.6, h * 0.38)
+      ctx.closePath()
+      ctx.fill()
+    }
+  }
+
+  function paintChevron(ctx, x, y, tile, gx, gy, pal) {
+    var steep = Math.sqrt(gx * gx + gy * gy)
+    if (!(steep >= 0.16)) return
+    var dx = gx / steep
+    var dy = gy / steep
+    var cx = x + tile * 0.5
+    var cy = y + tile * 0.5
+    if (!farEnough(cx, cy, tile)) return
+    var size = tile * (0.13 + 0.12 * Math.min(1, steep / 1.1))
+    var px = -dy
+    var py = dx
+    var halo = pal.aimHalo
+    var ink = pal.aim
+    if (!ink) return
+    function mark(width, color) {
+      if (!color) return
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.lineCap = "round"
+      ctx.lineJoin = "round"
+      ctx.beginPath()
+      ctx.moveTo(cx - dx * size * 0.15 + px * size * 0.42, cy - dy * size * 0.15 + py * size * 0.42)
+      ctx.lineTo(cx + dx * size * 0.5, cy + dy * size * 0.5)
+      ctx.lineTo(cx - dx * size * 0.15 - px * size * 0.42, cy - dy * size * 0.15 - py * size * 0.42)
+      ctx.stroke()
+    }
+    mark(Math.max(2.4, tile * 0.09), halo || ink)
+    mark(Math.max(1, tile * 0.045), ink)
+  }
+
+  function paintFieldWeather(ctx, tile, fieldW, fieldH) {
+    if (!ctx || screenName !== "play") return
+    var pal = colors || {}
+    var cols = root.cols > 0 ? root.cols : 1
+    var rows = root.rows > 0 ? root.rows : 1
+    if (weatherType === "fog") {
+      var bx = ballX * tile
+      var by = ballY * tile
+      var near = tile * 2.8
+      var step = Math.max(6, tile * (hostName === "panel" ? 0.75 : 0.48))
+      ctx.fillStyle = pal.void || tone("void")
+      for (var fy = 0; fy < fieldH; fy += step) {
+        for (var fx = 0; fx < fieldW; fx += step) {
+          var dx = fx - bx
+          var dy = fy - by
+          var dist = Math.sqrt(dx * dx + dy * dy)
+          if (dist < near) continue
+          var cdx = fx - cupX * tile
+          var cdy = fy - cupY * tile
+          if (cdx * cdx + cdy * cdy < tile * tile) continue
+          var alpha = (dist - near) / (tile * 7)
+          if (alpha < 0.08) continue
+          if (alpha > 0.36) alpha = 0.36
+          ctx.globalAlpha = alpha
+          ctx.fillRect(fx, fy, step + 0.5, step + 0.5)
+        }
+      }
+      ctx.globalAlpha = 1
+    }
+    if (!reduceMotion && (weatherType === "rain" || weatherType === "storm")) {
+      var drops = hostName === "panel" ? 10 : 28
+      var ink = pal.wind || pal.waterHi || pal.aim
+      var halo = pal.aimHalo || pal.shadow || ink
+      var speed = tile * 4.2
+      ctx.lineCap = "round"
+      for (var i = 0; i < drops; i++) {
+        var lane = ((i * 37 + (weatherSeed % 89)) % 100) / 100
+        var x = lane * cols * tile
+        var y = ((i * tile * 1.7 + simTime * speed * (0.85 + (i % 4) * 0.08)) % ((rows + 2) * tile)) - tile
+        var len = tile * (0.32 + (i % 3) * 0.08)
+        var x2 = x + tile * 0.14
+        var y2 = y + len
+        if (!farEnough((x + x2) * 0.5, (y + y2) * 0.5, tile)) continue
+        ctx.strokeStyle = halo
+        ctx.globalAlpha = 0.95
+        ctx.lineWidth = Math.max(2, tile * 0.08)
+        ctx.beginPath()
+        ctx.moveTo(x, y)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+        ctx.strokeStyle = ink
+        ctx.lineWidth = Math.max(1, tile * 0.04)
+        ctx.beginPath()
+        ctx.moveTo(x, y)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+    }
+    if (!reduceMotion && weatherType === "storm") {
+      var pulse = Math.sin(simTime * 0.37 + weatherPhase)
+      if (pulse > 0.93) {
+        var flash = (pulse - 0.93) / 0.07 * 0.14
+        ctx.save()
+        ctx.globalAlpha = flash
+        ctx.fillStyle = pal.accent || pal.wind || pal.text
+        ctx.fillRect(0, 0, fieldW, fieldH)
+        ctx.globalCompositeOperation = "destination-out"
+        ctx.globalAlpha = 1
+        ctx.beginPath()
+        ctx.arc(ballX * tile, ballY * tile, tile * 0.75, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.beginPath()
+        ctx.arc(cupX * tile, cupY * tile, tile * 0.75, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+    }
+    if (!reduceMotion && weatherType === "penguins") {
+      var flock = penguinBits || []
+      var body = Math.max(7, tile * (hostName === "panel" ? 0.26 : 0.34))
+      for (var p = 0; p < flock.length; p++) {
+        var bird = flock[p]
+        if (!bird) continue
+        var px = bird.x * tile
+        var py = bird.y * tile
+        if (!farEnough(px, py, tile)) continue
+        paintPenguin(ctx, px, py, body, bird.rot || 0, pal)
+      }
+    }
+    if (playZoomLive && !reduceMotion && windMph >= 1.5) {
+      var n = Math.round(windMph * 0.75)
+      if (n < 3) n = 3
+      if (n > 12) n = 12
+      var ang = windAngle || 0
+      var cos = Math.cos(ang)
+      var sin = Math.sin(ang)
+      var sx = -sin
+      var sy = cos
+      var ink2 = pal.wind || pal.aim
+      var halo2 = pal.aimHalo || pal.shadow || ink2
+      var flow = tile * (0.55 + windMph * 0.22)
+      var span = (cols + rows + 6) * tile
+      ctx.lineCap = "round"
+      for (var s = 0; s < n; s++) {
+        var lane = ((s + 0.5) / n - 0.5) * rows * tile * 0.85
+        var along = ((simTime * flow + s * span / n) % span) - span * 0.5
+        var cx = cols * 0.5 * tile + cos * along + sx * lane
+        var cy = rows * 0.5 * tile + sin * along + sy * lane
+        if (!farEnough(cx, cy, tile)) continue
+        var mark = tile * (0.5 + Math.min(1.3, windMph / 10))
+        var x1 = cx - cos * mark * 0.5
+        var y1 = cy - sin * mark * 0.5
+        var x2 = cx + cos * mark * 0.5
+        var y2 = cy + sin * mark * 0.5
+        ctx.globalAlpha = 0.95
+        ctx.strokeStyle = halo2
+        ctx.lineWidth = Math.max(2, tile * 0.09)
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+        ctx.strokeStyle = ink2
+        ctx.lineWidth = Math.max(1, tile * 0.04)
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+    }
+  }
+
+  function placeZoomWind() {
+    if (!playZoomLive || !stage || stage.width < 8) return
+    var bw = Math.max(96, hudText * 5.6)
+    var bh = hudText + 14
+    var pad = 8
+    var corners = [
+      [stage.width - bw - pad, pad],
+      [pad, pad],
+      [stage.width - bw - pad, stage.height - bh - pad],
+      [pad, stage.height - bh - pad]
+    ]
+    var sc = layer.scale > 0 ? layer.scale : 1
+    function at(wx, wy) {
+      return { x: layer.x + wx * tile * sc, y: layer.y + wy * tile * sc }
+    }
+    var ball = at(ballX, ballY)
+    var cup = at(cupX, cupY)
+    var aim = at(ballX + Math.cos(aimAngle) * 2.4, ballY + Math.sin(aimAngle) * 2.4)
+    var best = 0
+    var bestD = -1
+    for (var i = 0; i < 4; i++) {
+      var cx = corners[i][0] + bw * 0.5
+      var cy = corners[i][1] + bh * 0.5
+      function gap(p) {
+        var dx = cx - p.x
+        var dy = cy - p.y
+        return dx * dx + dy * dy
+      }
+      var d = gap(ball)
+      var dCup = gap(cup)
+      var dAim = gap(aim)
+      if (dCup < d) d = dCup
+      if (dAim < d) d = dAim
+      if (d > bestD) {
+        bestD = d
+        best = i
+      }
+    }
+    zoomWindX = corners[best][0]
+    zoomWindY = corners[best][1]
+  }
+
   function rebuildMenu() {
+    var keep = menuIndex
+    var prevIds = ""
+    var oldItems = menuItems || []
+    for (var ip = 0; ip < oldItems.length; ip++) prevIds += oldItems[ip].id + "\n"
     var scroll = []
     var pin = []
     if (!api || !world) {
@@ -289,6 +638,7 @@ Item {
       scroll = [
         { id: "shake", label: shakeOn ? "Shake on" : "Shake off" },
         { id: "mute", label: muted ? "Muted" : "Sound on" },
+        { id: "weather", label: weatherOn ? "Weather: on" : "Weather: off" },
         { id: "launcher", label: launcherOn ? "Add to app launcher: on" : "Add to app launcher: off" },
         { id: "resume", label: "Back" }
       ]
@@ -321,12 +671,16 @@ Item {
     var all = []
     for (var a = 0; a < scroll.length; a++) all.push(scroll[a])
     for (var b = 0; b < pin.length; b++) all.push(pin[b])
+    var nextIds = ""
+    for (var iq = 0; iq < all.length; iq++) nextIds += all[iq].id + "\n"
     menuItems = all
-    menuIndex = 0
+    var same = prevIds === nextIds && all.length > 0
+    menuIndex = same ? Math.min(Math.max(keep, 0), all.length - 1) : 0
     if (screenName !== "picker") {
       pickerChose = false
       pickerCourse = ""
     }
+    return !same
   }
 
   function editorHere() {
@@ -383,6 +737,12 @@ Item {
     muted = summary.muted
     shakeOn = summary.shake
     launcherOn = !!summary.launcher
+    weatherOn = summary.weatherOn !== false
+    weatherType = summary.weather || "clear"
+    weatherLabel = summary.weatherLabel || ""
+    weatherPhase = summary.weatherPhase || 0
+    weatherSeed = summary.weatherSeed || 0
+    simTime = summary.simTime || 0
     customCourse = summary.custom
     phaseName = summary.phase
     windAngle = summary.windAngle
@@ -421,9 +781,14 @@ Item {
     var parts = world.particles || []
     for (var i = 0; i < parts.length && i < 48; i++) nextBits.push(parts[i])
     bits = nextBits
+    var pens = []
+    var srcP = world.penguins || []
+    var penLimit = hostName === "panel" ? 3 : 4
+    for (var pi = 0; pi < srcP.length && pi < penLimit; pi++) pens.push(srcP[pi])
+    penguinBits = pens
     var editRev = screenName === "editor" ? (world.revision || 0) : 0
     var holeId = hole && hole.id ? hole.id : ""
-    var key = [courseId, holeId, cols, rows, editRev, tone("void"), tone("turf"), width, height, terrainOn ? "terrain" : "flat"].join("|")
+    var key = [courseId, holeId, cols, rows, editRev, tone("void"), tone("turf"), width, height, terrainOn ? "terrain" : (playZoomLive ? "zoom" : "flat")].join("|")
     if (key !== paintKey) {
       paintKey = key
       canvas.requestPaint()
@@ -432,17 +797,23 @@ Item {
     if (fx) fx.requestPaint()
     if (hudFlag) hudFlag.requestPaint()
     if (windMark) windMark.requestPaint()
+    if (weatherMark) weatherMark.requestPaint()
+    if (zoomWindMark) zoomWindMark.requestPaint()
+    if (playZoomLive) placeZoomWind()
     var sig = screenName + "/" + overlayName + "/" + courseId + "/" + (inboxNames ? inboxNames.length : 0)
     sig += launcherOn ? "/launcher" : "/no-launcher"
+    sig += weatherOn ? "/wx" : "/nowx"
     if (screenName === "picker" && api.courseList)
       sig += "/" + api.courseList(world).length
     if (sig !== menuSig) {
       menuSig = sig
-      rebuildMenu()
+      var jumped = rebuildMenu()
       helpBody = helpFor(screenName, overlayName)
       cardBody = cardFor()
-      if (menuItems.length) Qt.callLater(function() { Qt.callLater(root.focusFirst) })
-      else if (active) Qt.callLater(function() { root.armFocus(true) })
+      if (menuItems.length) {
+        if (jumped) Qt.callLater(function() { Qt.callLater(root.focusFirst) })
+        else Qt.callLater(function() { root.focusMenuIndex(root.menuIndex, false) })
+      } else if (active) Qt.callLater(function() { root.armFocus(true) })
     }
     var asked = api.takeSurfaceRequest(world)
     if (asked) surfaceRequested(asked)
@@ -536,14 +907,14 @@ Item {
 
   function helpFor(screen, overlay) {
     if (overlay === "settings")
-      return "Settings\nEnter toggles the focused row. Esc goes back.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
+      return "Settings\nEnter toggles the focused row. Esc goes back.\nWeather is on until you turn it off. Off plays every hole in the clear.\nAdd to app launcher is off until you turn it on.\nThe launcher opens the game only while the Omarchy shell is running."
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
       return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom the terrain.\nZ zooms the playfield in the window and full screen. The panel has no zoom.\n+ and - or the wheel change that zoom, from 1.5x to 3x.\nZoomed play shows the slope, downhill marks, and the wind on the green.\nThe view follows the pointer. With the pointer still, it follows the ball.\nM mutes. P pauses.\nEsc leaves zoom, then closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
@@ -566,6 +937,7 @@ Item {
     else if (id === "picker") api.quitRound(world)
     else if (id === "mute") api.toggleMute(world)
     else if (id === "shake") api.toggleShake(world)
+    else if (id === "weather") api.toggleWeather(world)
     else if (id === "launcher") api.toggleLauncher(world)
     else if (id === "card") api.setOverlay(world, "card")
     else if (id === "window") surfaceRequested("window")
@@ -964,7 +1336,7 @@ Item {
       spacing: 4
 
       Item {
-        width: Math.max(0, (parent.width - 8) * 0.40)
+        width: Math.max(0, (parent.width - 8) * (root.weatherLabel !== "" ? 0.34 : 0.40))
         height: parent.height
         clip: true
         Row {
@@ -1025,7 +1397,7 @@ Item {
       }
 
       Item {
-        width: Math.max(0, (parent.width - 8) * 0.28)
+        width: Math.max(0, (parent.width - 8) * (root.weatherLabel !== "" ? 0.22 : 0.28))
         height: parent.height
         clip: true
         Row {
@@ -1055,13 +1427,36 @@ Item {
 
       Item {
         id: windSlot
-        width: Math.max(0, (parent.width - 8) * 0.32)
+        width: Math.max(0, (parent.width - 8) * (root.weatherLabel !== "" ? 0.44 : 0.32))
         height: parent.height
         clip: true
         Row {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
           spacing: root.hostName === "panel" ? 4 : 8
+          Canvas {
+            id: weatherMark
+            visible: root.weatherLabel !== ""
+            width: visible ? root.hudText : 0
+            height: root.hudText
+            anchors.verticalCenter: parent.verticalCenter
+            onPaint: root.paintWeatherIcon(getContext("2d"))
+            onWidthChanged: requestPaint()
+            onVisibleChanged: requestPaint()
+            Component.onCompleted: requestPaint()
+          }
+          Text {
+            visible: root.weatherLabel !== ""
+            text: root.weatherLabel
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: Math.max(11, Math.round(root.hudText * 0.72))
+            font.bold: true
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            width: visible ? Math.max(36, windSlot.width * 0.46) : 0
+            anchors.verticalCenter: parent.verticalCenter
+          }
           Canvas {
             id: windMark
             width: root.hudText
@@ -1098,7 +1493,12 @@ Item {
             font.bold: true
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            width: Math.max(28, windSlot.width - root.hudText - 12)
+            width: {
+              var used = root.hudText + 16
+              if (root.weatherLabel !== "")
+                used += root.hudText + Math.max(36, windSlot.width * 0.46) + 8
+              return Math.max(28, windSlot.width - used)
+            }
             anchors.verticalCenter: parent.verticalCenter
           }
         }
@@ -1196,7 +1596,7 @@ Item {
               }
               var color = ((c + r) % 2 === 0) ? base : alt
               if (!color) continue
-              var lift = haveH ? ((h - hMin) / hSpan - 0.5) * (root.terrainOn ? 10 : 4) : 0
+              var lift = haveH ? ((h - hMin) / hSpan - 0.5) * (root.terrainOn ? 10 : (root.playZoomLive ? 7 : 4)) : 0
               try { color = shade(color, lift) } catch (e) {}
               var x = c * tile
               var y = r * tile
@@ -1206,8 +1606,8 @@ Item {
               // uses a wider band plus contour lines so the slope reads clearly.
               var west = h - heightAt(c - 1, r)
               var north = h - heightAt(c, r - 1)
-              var mag = root.terrainOn ? 3.2 : 1.3
-              var strip = Math.max(2, tile * (root.terrainOn ? 0.34 : 0.22))
+              var mag = root.terrainOn ? 3.2 : (root.playZoomLive ? 2.15 : 1.3)
+              var strip = Math.max(2, tile * (root.terrainOn ? 0.34 : (root.playZoomLive ? 0.28 : 0.22)))
               function edge(delta, x0, y0, w0, h0) {
                 if (delta > 0.03) {
                   try { ctx.fillStyle = shade(color, -mag) } catch (e4) { return }
@@ -1219,13 +1619,14 @@ Item {
               }
               edge(west, x, y, strip, tile + 0.5)
               edge(north, x, y, tile + 0.5, strip)
-              if (root.terrainOn) {
-                var step = 0.35
+              if (root.terrainOn || root.playZoomLive) {
+                var step = root.terrainOn ? 0.35 : 0.55
                 var band = Math.floor((h - hMin) / step)
                 var bandE = Math.floor((heightAt(c + 1, r) - hMin) / step)
                 var bandS = Math.floor((heightAt(c, r + 1) - hMin) / step)
-                try { ctx.strokeStyle = shade(color, -6) } catch (e6) { ctx.strokeStyle = pal.shadow || color }
-                ctx.lineWidth = Math.max(1, tile * 0.07)
+                var depth = root.terrainOn ? -6 : -3.4
+                try { ctx.strokeStyle = shade(color, depth) } catch (e6) { ctx.strokeStyle = pal.shadow || color }
+                ctx.lineWidth = Math.max(1, tile * (root.terrainOn ? 0.07 : 0.04))
                 ctx.beginPath()
                 if (band !== bandE) {
                   ctx.moveTo(x + tile, y)
@@ -1236,6 +1637,13 @@ Item {
                   ctx.lineTo(x + tile, y + tile)
                 }
                 ctx.stroke()
+              }
+              if (root.playZoomLive && surf !== "void" && surf !== "wall" && surf !== "water" && ((c * 3 + r * 5) % 4) === 0) {
+                var hL = heightAt(c - 1, r)
+                var hR = heightAt(c + 1, r)
+                var hU = heightAt(c, r - 1)
+                var hD = heightAt(c, r + 1)
+                root.paintChevron(ctx, x, y, tile, hL - hR, hU - hD, pal)
               }
               if (surf === "sand" && pal.sand) {
                 var rake = pal.shadow || color
@@ -1294,6 +1702,7 @@ Item {
           var pal = root.colors || {}
           var w = root.world
           if (!w || !pal) return
+          root.paintFieldWeather(ctx, tile, width, height)
           var trail = w.sim && w.sim.trail ? w.sim.trail : []
           if (trail.length && pal.aim) {
             ctx.fillStyle = pal.aim
@@ -1393,6 +1802,66 @@ Item {
         color: "transparent"
         border.width: 2
         border.color: root.tone("focus")
+      }
+    }
+
+    Item {
+      id: zoomWind
+      visible: root.playZoomLive
+      x: root.zoomWindX
+      y: root.zoomWindY
+      width: Math.max(96, root.hudText * 5.6)
+      height: root.hudText + 14
+      Rectangle {
+        anchors.fill: parent
+        radius: 4
+        color: root.tone("panel")
+        border.width: 1
+        border.color: root.tone("panelEdge")
+        opacity: 0.94
+      }
+      Row {
+        anchors.fill: parent
+        anchors.leftMargin: 6
+        anchors.rightMargin: 8
+        spacing: 6
+        Canvas {
+          id: zoomWindMark
+          width: Math.max(16, parent.height - 6)
+          height: width
+          anchors.verticalCenter: parent.verticalCenter
+          rotation: root.windAngle * 180 / Math.PI
+          onPaint: {
+            var ctx = getContext("2d")
+            if (!ctx) return
+            ctx.reset()
+            var ink = root.tone("wind")
+            if (!ink || ink === "transparent") return
+            ctx.fillStyle = ink
+            ctx.beginPath()
+            ctx.moveTo(width * 0.94, height * 0.5)
+            ctx.lineTo(width * 0.46, height * 0.08)
+            ctx.lineTo(width * 0.46, height * 0.32)
+            ctx.lineTo(width * 0.06, height * 0.32)
+            ctx.lineTo(width * 0.06, height * 0.68)
+            ctx.lineTo(width * 0.46, height * 0.68)
+            ctx.lineTo(width * 0.46, height * 0.92)
+            ctx.closePath()
+            ctx.fill()
+          }
+          onWidthChanged: requestPaint()
+          onRotationChanged: requestPaint()
+          Component.onCompleted: requestPaint()
+        }
+        Text {
+          text: root.windMph < 1 ? "Calm" : (Math.round(root.windMph) + " mph")
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(14, root.hudText)
+          font.bold: true
+          textFormat: Text.PlainText
+          anchors.verticalCenter: parent.verticalCenter
+        }
       }
     }
 

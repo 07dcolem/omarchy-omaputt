@@ -33,3 +33,14 @@ Best strokes is the max of a calm solve and a seeded-wind solve. Hole-in-one, gr
 | Dotfile Dunes | 7 | Source | 5 | 4 | 0.0% | 0.0% | 15.0% |
 | Dotfile Dunes | 8 | Path | 5 | 5 | 0.0% | 0.0% | 7.8% |
 | Dotfile Dunes | 9 | Profile | 5 | 4 | 0.0% | 0.0% | 15.4% |
+## Weather
+
+Same seeded wind as the table above, with each condition forced. Best strokes is a solve within par+3. Green and hazard deltas are 160 tee shots against that clear wind. Fog and raining penguins use clear-day physics, so those deltas are zero. Rain multiplies rolling friction by 1.08. Storm gusts within ±18% of the seeded speed, capped at 14 mph. Gusty raises the base to min(14, speed × 1.15 + 1) and then uses the same gust.
+
+| condition | solved | mean best Δ | mean green Δ | mean hazard Δ |
+| --- | --- | --- | --- | --- |
+| rain | 27/27 | 0.00 | -0.2 pp | -0.5 pp |
+| storm | 27/27 | -0.04 | -0.2 pp | -0.6 pp |
+| gusty | 27/27 | -0.04 | +0.3 pp | +0.1 pp |
+| fog | 27/27 | 0.00 | 0.0 pp | 0.0 pp |
+| raining penguins | 27/27 | 0.00 | 0.0 pp | 0.0 pp |

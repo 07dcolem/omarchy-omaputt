@@ -65,6 +65,7 @@ Item {
       fontFamily: root.service ? root.service.fontFamily : "sans-serif"
       allowEditor: true
       hostName: "fullscreen"
+      reduceMotion: root.service ? root.service.reduceMotion : false
       active: stage.visible
       inboxNames: root.service ? root.service.inboxNames : []
       onCloseRequested: if (root.service) root.service.close()
