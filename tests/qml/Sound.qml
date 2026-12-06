@@ -123,6 +123,8 @@ Window {
                 root.player.play("nope")
                 root.player.play("../etc/passwd")
                 root.player.play("putt.wav")
+                root.player.play("honk")
+                root.player.play("honk.wav")
                 if (Tape.launchCount() !== before) {
                     root.note(1, "FAIL sound muted launch " + Tape.launchCount())
                     return
@@ -216,6 +218,18 @@ Window {
                 pap.play("splash")
                 if (root.argvError(0, "/usr/bin/paplay", "splash.wav")) {
                     root.note(1, "FAIL sound paplay argv")
+                    return
+                }
+                pap.play("honk.wav")
+                pap.play("../sounds/honk.wav")
+                pap.play("nope")
+                if (Tape.launchCount() !== 1) {
+                    root.note(1, "FAIL sound honk reject " + Tape.launchCount())
+                    return
+                }
+                pap.play("honk")
+                if (Tape.launchCount() !== 2 || root.argvError(1, "/usr/bin/paplay", "honk.wav")) {
+                    root.note(1, "FAIL sound honk " + Tape.launchCount())
                     return
                 }
                 pap.silence()

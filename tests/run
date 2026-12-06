@@ -21,6 +21,7 @@ run palette node tests/palette.mjs
 run course-parse node tests/course-parse.mjs
 run physics node tests/physics.mjs
 run weather node tests/weather.mjs
+run penguins node tests/penguins.mjs
 run solvability node tests/solvability.mjs
 run difficulty node tests/difficulty.mjs
 run state python3 -m unittest tests/test_state.py

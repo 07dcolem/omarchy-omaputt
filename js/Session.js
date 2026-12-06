@@ -51,6 +51,7 @@ var OmaSession = (function () {
         weather: { type: "clear", kind: "clear", bad: false, penguins: false, seed: 0, phase: 0 },
         simTime: 0,
         penguins: [],
+        penguinHonkAt: -10,
         roundSeed: 1,
         aim: { active: false, angle: -Math.PI / 2, power: 0, charging: false },
         terrain: false,
@@ -154,25 +155,616 @@ var OmaSession = (function () {
       return w.wind
     }
 
-    function spawnPenguins(w, hole) {
-      var n = 3
-      var rng = E.mulberry32((w.weather && w.weather.seed) || 1)
+    // Visual flock only. The sim clock and the weather seed drive it.
+    // Nothing here calls the ball step.
+    var PENGUIN_N = 7
+    var HONK_EVERY = 3.2
+    var SLIDE_SLOPE = 0.09
+
+    function takeU(w) {
+      if (typeof w.penguinRngSeed !== "number")
+        w.penguinRngSeed = ((w.weather && w.weather.seed) || 1) >>> 0
+      var seed = w.penguinRngSeed >>> 0
+      var u = E.mulberry32(seed)()
+      w.penguinRngSeed = (seed + 0x6D2B79F5) >>> 0
+      return u
+    }
+
+    function rollSize(w) {
+      var u = takeU(w)
+      if (u < 0.18) return 0.8 + takeU(w) * 0.04
+      if (u < 0.32) return 1.15 + takeU(w) * 0.05
+      return 0.85 + takeU(w) * 0.2
+    }
+
+    function playableName(s) {
+      return s === "green" || s === "fairway" || s === "rough" || s === "sand"
+    }
+
+    function birdGap(p) {
+      return 0.7 + 0.5 * ((p && p.size > 0 ? p.size : 1) * 0.48)
+    }
+
+    function distSeg(px, py, ax, ay, bx, by) {
+      var vx = bx - ax
+      var vy = by - ay
+      var len2 = vx * vx + vy * vy
+      var t = 0
+      if (len2 > 1e-8) {
+        t = ((px - ax) * vx + (py - ay) * vy) / len2
+        if (t < 0) t = 0
+        else if (t > 1) t = 1
+      }
+      var dx = px - (ax + vx * t)
+      var dy = py - (ay + vy * t)
+      return Math.sqrt(dx * dx + dy * dy)
+    }
+
+    function blocked(w, hole, p, x, y) {
+      var gap = birdGap(p)
+      var gap2 = gap * gap
+      var ball = w.sim && w.sim.ball
+      var dx
+      var dy
+      if (ball && typeof ball.x === "number") {
+        dx = x - ball.x
+        dy = y - ball.y
+        if (dx * dx + dy * dy < gap2) return true
+      }
+      if (hole && hole.cup) {
+        dx = x - hole.cup.x
+        dy = y - hole.cup.y
+        if (dx * dx + dy * dy < gap2) return true
+      }
+      if (ball && w.sim && w.sim.phase === "aim" && w.aim && !w.overlay && !w.terrain) {
+        var ang = w.aim.angle || 0
+        var len = 0.95
+        var reach = (w.aim.power || 0) * 5.2
+        if (reach > len) len = reach
+        var x2 = ball.x + Math.cos(ang) * len
+        var y2 = ball.y + Math.sin(ang) * len
+        if (distSeg(x, y, ball.x, ball.y, x2, y2) < gap) return true
+      }
+      return false
+    }
+
+    function maybeHonk(w) {
+      var roll = takeU(w)
+      if (w.reduceMotion) return
+      if (!w.settings || w.settings.muted) return
+      var now = w.simTime || 0
+      if (typeof w.penguinHonkAt !== "number") w.penguinHonkAt = -100
+      if (now - w.penguinHonkAt < HONK_EVERY) return
+      if (roll > 0.42) return
+      w.penguinHonkAt = now
+      sfx(w, "honk")
+    }
+
+    function makeFaller(w, hole, i) {
       var cols = hole.cols || 8
+      var size = rollSize(w)
+      var umbrella = takeU(w) < 0.34
+      var vx = (takeU(w) - 0.5) * 0.7
+      var vy = 1.45 + takeU(w) * 1.2
+      var vr = (takeU(w) - 0.5) * 3.4
+      if (umbrella) {
+        vx *= 0.35
+        vy *= 0.62
+        vr *= 0.22
+      }
+      return {
+        x: 0.8 + takeU(w) * Math.max(1, cols - 1.6),
+        y: -0.75 - (i % 5) * 1.35 - takeU(w) * 1.1,
+        vx: vx,
+        vy: vy,
+        rot: takeU(w) * Math.PI * 2,
+        vr: vr,
+        facing: takeU(w) < 0.5 ? -1 : 1,
+        state: "fall",
+        action: umbrella ? "umbrella" : "flap",
+        size: size,
+        squash: 1,
+        flap: 0,
+        waveT: 0,
+        umbrella: umbrella,
+        land: takeU(w) < 0.8,
+        slideOk: takeU(w) < 0.7,
+        lookOk: takeU(w) < 0.55,
+        waveOk: takeU(w) < 0.5,
+        hopOk: takeU(w) < 0.45,
+        t: 0,
+        still: false,
+        ground: 0
+      }
+    }
+
+    function safeSpots(w, hole, p) {
+      var spots = []
+      var r
+      var c
+      for (r = 1; r < hole.rows - 1; r++) {
+        for (c = 1; c < hole.cols - 1; c++) {
+          if (!playableName(hole.surfaces[r * hole.cols + c])) continue
+          var x = c + 0.5
+          var y = r + 0.5
+          if (blocked(w, hole, p, x, y)) continue
+          spots.push({ x: x, y: y })
+        }
+      }
+      return spots
+    }
+
+    function steepSpot(w, hole, p) {
+      var best = null
+      var r
+      var c
+      for (r = 1; r < hole.rows - 1; r++) {
+        for (c = 1; c < hole.cols - 1; c++) {
+          if (!playableName(hole.surfaces[r * hole.cols + c])) continue
+          var x = c + 0.5
+          var y = r + 0.5
+          if (blocked(w, hole, p, x, y)) continue
+          var g = E.sampleGradient(hole, x, y)
+          var mag = Math.sqrt(g.dhdx * g.dhdx + g.dhdy * g.dhdy)
+          if (mag < SLIDE_SLOPE) continue
+          if (!best || mag > best.mag) best = { x: x, y: y, g: g, mag: mag }
+        }
+      }
+      return best
+    }
+
+    function beginWalk(p) {
+      p.state = "walk"
+      p.action = "walk"
+      p.t = 0
+      p.vr = 0
+      p.vy = 0
+      p.vx = 0
+      p.squash = 1
+      p.flap = 0
+      p.umbrella = false
+      p.ground = p.y
+      p.rot = 0
+    }
+
+    function beginSlide(p, g) {
+      p.state = "slide"
+      p.action = "slide"
+      p.t = 0
+      p.vr = 0
+      p.vy = 0
+      p.squash = 0.86
+      p.flap = 1
+      p.umbrella = false
+      p.ground = p.y
+      if (g) {
+        var mag = Math.sqrt(g.dhdx * g.dhdx + g.dhdy * g.dhdy) || 1
+        var dx = -g.dhdx / mag
+        var dy = -g.dhdy / mag
+        p.facing = dx < 0 ? -1 : 1
+        p.rot = Math.atan2(dy * p.facing, dx * p.facing)
+      }
+    }
+
+    function beginWave(w, hole, p) {
+      p.state = "wave"
+      p.action = "wave"
+      p.t = 0
+      p.waveT = 0
+      p.vr = 0
+      p.vy = 0
+      p.vx = 0
+      p.squash = 1
+      p.flap = 1
+      p.umbrella = false
+      p.ground = p.y
+      p.rot = 0
+      p.facing = hole.cup && hole.cup.x < p.x ? -1 : 1
+      maybeHonk(w)
+    }
+
+    function beginHop(w, p) {
+      p.state = "hop"
+      p.action = "hop"
+      p.t = 0
+      p.vr = 0
+      p.vy = 0
+      p.vx = 0
+      p.squash = 1
+      p.ground = p.y
+      maybeHonk(w)
+    }
+
+    function beginLook(p, ball) {
+      p.state = "look"
+      p.action = "look"
+      p.t = 0
+      p.vr = 0
+      p.vy = 0
+      p.vx = 0
+      p.squash = 1
+      p.flap = 0
+      p.ground = p.y
+      p.rot = 0
+      p.facing = ball && ball.x < p.x ? -1 : 1
+    }
+
+    function beginBounce(w, hole, p, fy) {
+      var row = Math.floor(fy)
+      p.state = "bounce"
+      p.action = "bounce"
+      p.t = 0
+      p.vr = 0
+      p.vy = 0
+      p.vx *= 0.12
+      p.rot = 0
+      p.squash = 0.66
+      p.flap = 0
+      p.ground = row + 0.62
+      if (p.y < p.ground) p.ground = p.y
+      if (p.x < 0.7) p.x = 0.7
+      if (p.x > hole.cols - 0.7) p.x = hole.cols - 0.7
+      p.y = p.ground
+      maybeHonk(w)
+    }
+
+    function finishBounce(w, hole, p) {
+      var g = E.sampleGradient(hole, p.x, p.y)
+      var mag = Math.sqrt(g.dhdx * g.dhdx + g.dhdy * g.dhdy)
+      var ball = w.sim && w.sim.ball
+      var cup = hole.cup
+      var gap = birdGap(p)
+      var db = ball ? Math.sqrt((p.x - ball.x) * (p.x - ball.x) + (p.y - ball.y) * (p.y - ball.y)) : 99
+      var dc = cup ? Math.sqrt((p.x - cup.x) * (p.x - cup.x) + (p.y - cup.y) * (p.y - cup.y)) : 99
+      var aim = w.sim && w.sim.phase === "aim"
+      if (p.slideOk && mag >= SLIDE_SLOPE && playableName(E.surfaceAt(hole, p.x, p.y)) && !blocked(w, hole, p, p.x, p.y)) {
+        beginSlide(p, g)
+        return
+      }
+      if (p.waveOk && dc > gap && dc < 3.15 && !blocked(w, hole, p, p.x, p.y)) {
+        beginWave(w, hole, p)
+        return
+      }
+      if (aim && db > gap && db < 3.35 && !blocked(w, hole, p, p.x, p.y)) {
+        if (p.hopOk) {
+          beginHop(w, p)
+          return
+        }
+        if (p.lookOk) {
+          beginLook(p, ball)
+          return
+        }
+      }
+      beginWalk(p)
+    }
+
+    function plantWalker(w, hole, p) {
+      var spots = safeSpots(w, hole, p)
+      if (!spots.length) return false
+      var pick = Math.floor(takeU(w) * spots.length)
+      if (pick < 0 || pick >= spots.length) pick = 0
+      p.x = spots[pick].x
+      p.y = spots[pick].y
+      p.ground = p.y
+      p.state = "walk"
+      p.action = "walk"
+      p.vx = 0
+      p.vy = 0
+      p.vr = 0
+      p.rot = 0
+      p.squash = 1
+      p.flap = 0
+      p.t = 0
+      p.still = false
+      p.umbrella = false
+      return true
+    }
+
+    function plantShow(w, hole, p) {
+      var steep = steepSpot(w, hole, p)
+      if (steep) {
+        p.x = steep.x
+        p.y = steep.y
+        beginSlide(p, steep.g)
+        return
+      }
+      var cup = hole.cup
+      if (cup && p.waveOk) {
+        var spots = safeSpots(w, hole, p)
+        var i
+        for (i = 0; i < spots.length; i++) {
+          var d = Math.sqrt((spots[i].x - cup.x) * (spots[i].x - cup.x) + (spots[i].y - cup.y) * (spots[i].y - cup.y))
+          if (d > birdGap(p) && d < 2.8) {
+            p.x = spots[i].x
+            p.y = spots[i].y
+            beginWave(w, hole, p)
+            return
+          }
+        }
+      }
+      plantWalker(w, hole, p)
+    }
+
+    function spawnFlock(w, hole) {
+      w.penguinRngSeed = ((w.weather && w.weather.seed) || 1) >>> 0
       var list = []
-      for (var i = 0; i < n; i++) {
+      var i
+      for (i = 0; i < PENGUIN_N; i++) list.push(makeFaller(w, hole, i))
+      plantWalker(w, hole, list[1])
+      plantShow(w, hole, list[2])
+      w.penguins = list
+    }
+
+    function spawnStill(w, hole) {
+      w.penguinRngSeed = (((w.weather && w.weather.seed) || 1) ^ 0x51ed) >>> 0
+      var n = 1 + Math.floor(takeU(w) * 3)
+      var probe = { size: 1.2 }
+      var spots = safeSpots(w, hole, probe)
+      var list = []
+      var i
+      for (i = 0; i < n && spots.length; i++) {
+        var pick = Math.floor(takeU(w) * spots.length)
+        if (pick < 0 || pick >= spots.length) pick = 0
+        var spot = spots[pick]
+        var size = rollSize(w)
         list.push({
-          x: rng() * cols,
-          y: -0.6 - rng() * 5,
-          vx: (rng() - 0.5) * 0.35,
-          vy: 1.5 + rng() * 1.3,
-          rot: rng() * Math.PI * 2,
-          vr: (rng() - 0.5) * 2.6,
-          state: "fall",
-          land: rng() < 0.45,
-          walk: rng() < 0.5 ? -1 : 1
+          x: spot.x,
+          y: spot.y,
+          vx: 0,
+          vy: 0,
+          rot: 0,
+          vr: 0,
+          facing: takeU(w) < 0.5 ? -1 : 1,
+          state: "stand",
+          action: "stand",
+          size: size,
+          squash: 1,
+          flap: 0,
+          waveT: 0,
+          umbrella: false,
+          land: true,
+          t: 0,
+          still: true,
+          ground: spot.y
         })
+        var next = []
+        var s
+        for (s = 0; s < spots.length; s++) {
+          if (Math.abs(spots[s].x - spot.x) < 1.35 && Math.abs(spots[s].y - spot.y) < 1.35) continue
+          next.push(spots[s])
+        }
+        spots = next
       }
       w.penguins = list
+    }
+
+    function pushOut(w, hole, p, dt) {
+      var guard = 0
+      var step = 1.7 * (dt > 0 ? dt : 0.016)
+      while (blocked(w, hole, p, p.x, p.y) && guard < 4) {
+        guard++
+        var ball = w.sim && w.sim.ball
+        var gap = birdGap(p)
+        var moved = false
+        if (ball && typeof ball.x === "number") {
+          var dx = p.x - ball.x
+          var dy = p.y - ball.y
+          if (dx * dx + dy * dy < gap * gap) {
+            var d = Math.sqrt(dx * dx + dy * dy) || 0.001
+            p.x += (dx / d) * step
+            p.y += (dy / d) * step
+            moved = true
+          }
+        }
+        if (hole.cup) {
+          var cx = p.x - hole.cup.x
+          var cy = p.y - hole.cup.y
+          if (cx * cx + cy * cy < gap * gap) {
+            var cd = Math.sqrt(cx * cx + cy * cy) || 0.001
+            p.x += (cx / cd) * step
+            p.y += (cy / cd) * step
+            moved = true
+          }
+        }
+        if (blocked(w, hole, p, p.x, p.y) && ball && w.sim && w.sim.phase === "aim" && w.aim && !w.overlay && !w.terrain) {
+          var ang = w.aim.angle || 0
+          var px = -Math.sin(ang)
+          var py = Math.cos(ang)
+          var side = (p.x - ball.x) * px + (p.y - ball.y) * py
+          if (side < 0) {
+            px = -px
+            py = -py
+          }
+          p.x += px * step
+          p.y += py * step
+          moved = true
+        }
+        if (!moved) break
+      }
+      if (guard) p.ground = p.y
+    }
+
+    function recycleBird(w, hole, list, i) {
+      list[i] = makeFaller(w, hole, i)
+    }
+
+    function stepBird(w, hole, list, i, dt) {
+      var p = list[i]
+      if (!p) return
+      if (!(p.size > 0)) p.size = 1
+      if (p.still) return
+      var cols = hole.cols
+      var rows = hole.rows
+      if (p.state === "fall") {
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.rot += (p.vr || 0) * dt
+        if (p.x < 0.45) {
+          p.x = 0.45
+          p.vx = Math.abs(p.vx || 0.2)
+        } else if (p.x > cols - 0.45) {
+          p.x = cols - 0.45
+          p.vx = -Math.abs(p.vx || 0.2)
+        }
+        if (p.umbrella) {
+          p.action = "umbrella"
+          p.flap = 0
+          p.squash = 1
+        } else {
+          p.action = "flap"
+          p.flap = Math.sin((w.simTime || 0) * 16 + i * 1.4)
+          p.squash = 1
+        }
+        var fy = p.y + p.size * 0.4
+        if (p.land && p.vy > 0 && fy >= 0 && fy < rows && playableName(E.surfaceAt(hole, p.x, fy))) {
+          beginBounce(w, hole, p, fy)
+          return
+        }
+        if (p.y > rows + 1.15) recycleBird(w, hole, list, i)
+        return
+      }
+      if (p.state !== "fall") pushOut(w, hole, p, dt)
+      if (p.state === "bounce") {
+        p.t += dt
+        var u = p.t / 0.28
+        if (u < 0.34) p.squash = 0.66
+        else if (u < 0.68) p.squash = 1.24
+        else p.squash = 1.04
+        p.y = p.ground - Math.sin(Math.min(u, 1) * Math.PI) * 0.11
+        p.action = "bounce"
+        p.rot = 0
+        p.flap = 0
+        if (p.t >= 0.28) finishBounce(w, hole, p)
+        pushOut(w, hole, p, dt)
+        return
+      }
+      if (p.state === "slide") {
+        var g = E.sampleGradient(hole, p.x, p.y)
+        var mag = Math.sqrt(g.dhdx * g.dhdx + g.dhdy * g.dhdy)
+        p.t += dt
+        if (!(mag >= 0.04) || p.t > 1.2) {
+          beginWalk(p)
+          return
+        }
+        var dx = -g.dhdx / mag
+        var dy = -g.dhdy / mag
+        var nx = p.x + dx * 1.85 * dt
+        var ny = p.y + dy * 1.85 * dt
+        if (nx < -0.8 || nx > cols + 0.8 || ny < -0.8 || ny > rows + 0.8) {
+          recycleBird(w, hole, list, i)
+          return
+        }
+        if (blocked(w, hole, p, nx, ny)) {
+          beginWalk(p)
+          return
+        }
+        var surf = E.surfaceAt(hole, nx, ny)
+        if (!playableName(surf)) {
+          if (p.t > 0.18) recycleBird(w, hole, list, i)
+          else beginWalk(p)
+          return
+        }
+        p.x = nx
+        p.y = ny
+        p.ground = ny
+        p.facing = dx < 0 ? -1 : 1
+        p.rot = Math.atan2(dy * p.facing, dx * p.facing)
+        p.action = "slide"
+        p.squash = 0.84
+        p.flap = 1
+        return
+      }
+      if (p.state === "wave") {
+        p.t += dt
+        p.waveT = p.t
+        p.action = "wave"
+        p.flap = Math.sin(p.t * 9)
+        p.rot = Math.sin(p.t * 3) * 0.08
+        p.squash = 1
+        p.y = p.ground
+        if (hole.cup) p.facing = hole.cup.x < p.x ? -1 : 1
+        if (p.t > 1.15) beginWalk(p)
+        pushOut(w, hole, p, dt)
+        return
+      }
+      if (p.state === "look" || p.state === "hop") {
+        if (!w.sim || w.sim.phase !== "aim") {
+          beginWalk(p)
+          return
+        }
+        p.t += dt
+        var ball = w.sim.ball
+        if (ball) p.facing = ball.x < p.x ? -1 : 1
+        if (p.state === "hop") {
+          var hop = p.t * 7
+          p.action = "hop"
+          p.squash = 1 + Math.sin(hop) * 0.16
+          p.y = p.ground - Math.abs(Math.sin(hop)) * 0.09
+          p.flap = Math.sin(hop) * 0.45
+          p.rot = 0
+          if (p.t > 0.72) beginWalk(p)
+        } else {
+          p.action = "look"
+          p.squash = 1
+          p.flap = 0
+          p.y = p.ground
+          p.rot = Math.sin((w.simTime || 0) * 2.2 + i) * 0.06
+          if (p.t > 1.05) beginWalk(p)
+        }
+        pushOut(w, hole, p, dt)
+        return
+      }
+      var phase = (w.simTime || 0) * 8 + i * 1.3
+      p.state = "walk"
+      p.action = "walk"
+      p.rot = Math.sin(phase) * 0.32
+      p.squash = 1 + Math.sin(phase * 2) * 0.06
+      p.flap = Math.sin(phase) * 0.35
+      if (typeof p.ground !== "number") p.ground = p.y
+      var wob = Math.sin(phase) * 0.03
+      var speed = 0.7
+      var nx = p.x + (p.facing < 0 ? -1 : 1) * speed * dt
+      var ny = p.ground + wob
+      if (nx < -0.2 || nx > cols + 0.2 || ny > rows + 0.35) {
+        recycleBird(w, hole, list, i)
+        return
+      }
+      var groundSurf = E.surfaceAt(hole, nx, p.ground)
+      if (!playableName(groundSurf)) {
+        var edge = nx < 1.2 || nx > cols - 1.2 || p.ground < 1.2 || p.ground > rows - 1.2
+        if (edge) recycleBird(w, hole, list, i)
+        else p.facing = p.facing < 0 ? 1 : -1
+        return
+      }
+      if (blocked(w, hole, p, nx, ny)) {
+        p.facing = p.facing < 0 ? 1 : -1
+        p.y = p.ground
+        pushOut(w, hole, p, dt)
+        return
+      }
+      p.x = nx
+      p.y = ny
+      pushOut(w, hole, p, dt)
+      p.t += dt
+      if (p.t > 0.85) {
+        p.t = 0
+        var roll = takeU(w)
+        var ball2 = w.sim && w.sim.ball
+        var cup2 = hole.cup
+        var gap2 = birdGap(p)
+        var db2 = ball2 ? Math.sqrt((p.x - ball2.x) * (p.x - ball2.x) + (p.y - ball2.y) * (p.y - ball2.y)) : 99
+        var dc2 = cup2 ? Math.sqrt((p.x - cup2.x) * (p.x - cup2.x) + (p.y - cup2.y) * (p.y - cup2.y)) : 99
+        var g2 = E.sampleGradient(hole, p.x, p.y)
+        var mag2 = Math.sqrt(g2.dhdx * g2.dhdx + g2.dhdy * g2.dhdy)
+        if (roll < 0.28 && p.waveOk && dc2 > gap2 && dc2 < 3.15 && !blocked(w, hole, p, p.x, p.y))
+          beginWave(w, hole, p)
+        else if (roll < 0.48 && w.sim && w.sim.phase === "aim" && p.hopOk && db2 > gap2 && db2 < 3.3 && !blocked(w, hole, p, p.x, p.y))
+          beginHop(w, p)
+        else if (roll < 0.62 && w.sim && w.sim.phase === "aim" && p.lookOk && db2 > gap2 && db2 < 3.3 && !blocked(w, hole, p, p.x, p.y))
+          beginLook(p, ball2)
+        else if (roll < 0.78 && p.slideOk && mag2 >= SLIDE_SLOPE && !blocked(w, hole, p, p.x, p.y))
+          beginSlide(p, g2)
+      }
     }
 
     function tickPenguins(w, hole, dt) {
@@ -181,39 +773,19 @@ var OmaSession = (function () {
         return
       }
       if (w.overlay || w.screen !== "play") return
-      if (!w.penguins || !w.penguins.length) spawnPenguins(w, hole)
-      var cols = hole.cols
-      var rows = hole.rows
-      var list = w.penguins
-      for (var i = 0; i < list.length; i++) {
-        var p = list[i]
-        if (p.state === "walk") {
-          p.x += p.walk * 1.15 * dt
-          p.rot = Math.sin((w.simTime || 0) * 9 + i) * 0.18
-          p.y = rows - 0.62
-          if (p.x < -1.2 || p.x > cols + 1.2) {
-            p.state = "fall"
-            p.x = (Math.abs(p.x) * 1.7 + i) % cols
-            p.y = -1.2
-            p.vy = 1.5 + (i % 3) * 0.4
-            p.rot = i
-          }
-        } else {
-          p.x += p.vx * dt
-          p.y += p.vy * dt
-          p.rot += p.vr * dt
-          if (p.land && p.y >= rows - 0.55) {
-            p.state = "walk"
-            p.y = rows - 0.62
-            p.rot = 0
-          } else if (p.y > rows + 1.4) {
-            p.x = (p.x + cols * 0.37 + i) % cols
-            if (p.x < 0) p.x += cols
-            p.y = -1.1 - (i % 2)
-            p.vy = 1.4 + (i % 4) * 0.25
-          }
-        }
+      if (w.reduceMotion) {
+        var calm = w.penguins && w.penguins.length && w.penguins[0] && w.penguins[0].still
+        if (!calm) spawnStill(w, hole)
+        return
       }
+      if (!w.penguins || !w.penguins.length || (w.penguins[0] && w.penguins[0].still))
+        spawnFlock(w, hole)
+      var list = w.penguins
+      if (!list) return
+      if (list.length > 8) list.length = 8
+      var step = dt > 0 && dt < 0.25 ? dt : 0.016
+      var i
+      for (i = 0; i < list.length; i++) stepBird(w, hole, list, i, step)
     }
 
     function placeBall(w, keepWind) {
@@ -232,6 +804,7 @@ var OmaSession = (function () {
       w.weather = weatherFor(w)
       w.simTime = 0
       w.penguins = []
+      w.penguinHonkAt = -10
       var ang = Math.atan2(hole.cup.y - spot.y, hole.cup.x - spot.x)
       w.aim = { active: false, angle: ang, power: 0, charging: false }
       w.sinkT = 0

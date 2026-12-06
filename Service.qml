@@ -792,7 +792,10 @@ Item {
     interval: 32
     repeat: true
     running: root.surface !== ""
-    onTriggered: root.drainSfx()
+    onTriggered: {
+      if (root.world) root.world.reduceMotion = root.reduceMotion
+      root.drainSfx()
+    }
   }
 
   IpcHandler {

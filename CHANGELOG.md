@@ -21,3 +21,4 @@
 - The window and full screen can zoom the playfield with Z or the Zoom button. The view follows the pointer, and follows the ball when the pointer is still. The panel does not zoom. Esc leaves zoom before it closes an overlay or the surface.
 - Zoomed play shows stronger slope shading, contour lines, and downhill marks, plus wind drifting across the green and a larger wind arrow at the edge of the view.
 - Each hole can roll weather for the round. Most holes stay clear. Rain shortens the roll a little, storms add gusts, gusty wind runs stronger, and fog hides the far aim line. Settings includes Weather, on by default. Off keeps every hole clear. The HUD names the condition next to the wind. Rarely, something stranger falls on the green.
+- Raining penguins are bigger and more lively. When sound is on, a quiet honk plays now and then.

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Write the six OmaPutt effects as deterministic 16-bit mono WAVs.
+"""Write the seven OmaPutt effects as deterministic 16-bit mono WAVs.
 
-Recipes follow the original synthesized set: putt, wall, sand, splash, cup, tick.
+Recipes follow the original synthesized set: putt, wall, sand, splash, cup, tick, honk.
 Noise comes from a fixed LCG, not the process random source. Run from the repo:
 
     /usr/bin/python3 tools/build-sfx.py
@@ -82,10 +82,10 @@ def normalize(samples, peak=0.85):
     return [max(-1.0, min(1.0, s * scale)) for s in samples]
 
 
-def write_wav(name, samples):
+def write_wav(name, samples, peak=0.85):
     OUT.mkdir(exist_ok=True)
     path = OUT / name
-    data = normalize(samples)
+    data = normalize(samples, peak)
     with wave.open(str(path), "w") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
@@ -124,6 +124,22 @@ def build():
 
     tick = tone(lambda t: 740, 0.05, "sine", 0.4, 5)
 
+    # Short original squeak. Two falling partials plus a tiny beak click.
+    honk_n = int(RATE * 0.16)
+    honk_noise = lcg(29)
+    honk = []
+    phase = 0.0
+    phase2 = 0.0
+    for i in range(honk_n):
+        t = i / RATE
+        freq = 520 - (520 - 310) * min(1.0, t / 0.14)
+        phase += 2.0 * math.pi * freq / RATE
+        phase2 += 2.0 * math.pi * freq * 1.5 / RATE
+        sample = 0.72 * math.sin(phase) + 0.2 * math.sin(phase2)
+        if t < 0.012:
+            sample += 0.18 * honk_noise()
+        honk.append(sample * 0.42 * env(i, honk_n, 0.006, 0.04))
+
     names = {
         "putt.wav": putt,
         "wall.wav": wall,
@@ -135,6 +151,8 @@ def build():
     for name, samples in names.items():
         path = write_wav(name, samples)
         print(path.name, path.stat().st_size)
+    honk_path = write_wav("honk.wav", honk, 0.34)
+    print(honk_path.name, honk_path.stat().st_size)
 
 
 if __name__ == "__main__":

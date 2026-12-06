@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Plays the six bundled WAVs when QtMultimedia is not installed.
+// Plays the seven bundled WAVs when QtMultimedia is not installed.
 // argv is only [absolute player, absolute wav]. No shell and no names from
 // the course, the hole, or the user. The round starts muted.
 Item {
@@ -50,6 +50,7 @@ Item {
     if (name === "splash") return "splash.wav"
     if (name === "cup") return "cup.wav"
     if (name === "tick") return "tick.wav"
+    if (name === "honk") return "honk.wav"
     return ""
   }
 
@@ -93,7 +94,7 @@ Item {
 
   function markPlayed(name, now) {
     var next = {}
-    var keys = ["putt", "wall", "sand", "splash", "cup", "tick"]
+    var keys = ["putt", "wall", "sand", "splash", "cup", "tick", "honk"]
     for (var i = 0; i < keys.length; i++) {
       if (typeof playedAt[keys[i]] === "number") next[keys[i]] = playedAt[keys[i]]
     }
