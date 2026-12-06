@@ -11,6 +11,7 @@ Item {
   property var api: null
   property var colors: null
   property bool soundAvailable: false
+  property string soundNote: "Sound unavailable (no QtMultimedia, pw-play or paplay)"
   property string fontFamily: "sans-serif"
   property bool allowEditor: false
   property bool active: false
@@ -69,6 +70,8 @@ Item {
   property var menuScroll: []
   property var menuPin: []
   property int menuIndex: 0
+  property string pickerCourse: ""
+  property bool pickerChose: false
   property int focusTries: 0
   property real teeX: 1
   property real teeY: 1
@@ -251,9 +254,9 @@ Item {
         var best = row.best == null ? "" : ("  best " + row.best)
         scroll.push({ id: "play:" + row.id, label: row.name + "  par " + row.par + best })
       }
-      if (allowEditor) {
+      if (editorHere()) {
         pin.push({ id: "new", label: "New course" })
-        if (courseId) pin.push({ id: "edit", label: "Edit a copy" })
+        if (editSourceId()) pin.push({ id: "edit", label: "Edit a copy" })
       }
       pin.push({ id: "settings", label: "Settings" })
     }
@@ -264,6 +267,35 @@ Item {
     for (var b = 0; b < pin.length; b++) all.push(pin[b])
     menuItems = all
     menuIndex = 0
+    if (screenName !== "picker") {
+      pickerChose = false
+      pickerCourse = ""
+    }
+  }
+
+  function editorHere() {
+    return allowEditor && hostName !== "panel"
+  }
+
+  function knownCourse(id) {
+    if (!api || !world || !id) return false
+    var list = api.courseList(world)
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return true
+    }
+    return false
+  }
+
+  // Highlighted course, else the loaded course, else the last course.
+  function editSourceId() {
+    if (pickerChose && knownCourse(pickerCourse)) return pickerCourse
+    if (knownCourse(courseId)) return courseId
+    var last = world && world.settings ? world.settings.lastCourse : ""
+    if (knownCourse(last)) return last
+    if (!api || !world) return ""
+    var list = api.courseList(world)
+    if (list.length) return list[0].id
+    return ""
   }
 
   function pull() {
@@ -372,7 +404,7 @@ Item {
     if (screen === "editor")
       return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
-      return "Courses\nArrows move. Enter plays the focused course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
+      return "Courses\nArrows move. Enter plays the focused course.\nEdit a copy uses the highlighted course, or the last course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
     return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P pauses. Esc closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
@@ -403,7 +435,10 @@ Item {
     else if (id === "panel") surfaceRequested("panel")
     else if (id === "close") closeRequested()
     else if (id === "new") api.openEditorNew(world)
-    else if (id === "edit") api.editCopy(world, courseId)
+    else if (id === "edit") {
+      var src = editSourceId()
+      if (src) api.editCopy(world, src)
+    }
     else if (id === "settings") api.setOverlay(world, "settings")
     else if (id === "import-go") { if (api.confirmImport) api.confirmImport(world) }
     else if (id === "import-back") { if (api.cancelImport) api.cancelImport(world) }
@@ -456,13 +491,17 @@ Item {
     return (menuScroll ? menuScroll.length : 0) + (menuPin ? menuPin.length : 0)
   }
 
-  function focusMenuIndex(index) {
+  function focusMenuIndex(index, remember) {
     var scrollN = menuScroll ? menuScroll.length : 0
     var total = menuTotal()
     if (total < 1) return
     if (index < 0) index = 0
     if (index >= total) index = total - 1
     menuIndex = index
+    if (remember && screenName === "picker" && index < scrollN && menuScroll && menuScroll[index]) {
+      var picked = menuScroll[index].id
+      if (picked && picked.indexOf("play:") === 0) pickerCourse = picked.substring(5)
+    }
     if (index < scrollN) {
       if (menuList) menuList.positionViewAtIndex(index, ListView.Contain)
       var row = menuList ? menuList.itemAtIndex(index) : null
@@ -490,7 +529,8 @@ Item {
     else idx += dir
     if (idx < 0) idx = 0
     if (idx >= total) idx = total - 1
-    focusMenuIndex(idx)
+    if (screenName === "picker") pickerChose = true
+    focusMenuIndex(idx, true)
   }
 
   function activateMenu() {
@@ -505,7 +545,7 @@ Item {
 
   function focusFirst() {
     if (!showMenu) return
-    focusMenuIndex(0)
+    focusMenuIndex(0, false)
   }
 
   function stepEditorFocus(dir) {
@@ -619,8 +659,11 @@ Item {
     }
     if (overlayName) return
     if (event.key === Qt.Key_E && !ctrl) {
-      if (!allowEditor) editorBlocked()
-      else if (screenName !== "editor") {
+      if (!editorHere()) editorBlocked()
+      else if (screenName === "picker") {
+        var src = editSourceId()
+        if (src) api.editCopy(world, src)
+      } else if (screenName !== "editor") {
         if (courseId) api.editCopy(world, courseId)
         else api.openEditorNew(world)
       }
@@ -1294,10 +1337,11 @@ Item {
     Text {
       width: parent.width
       horizontalAlignment: Text.AlignHCenter
+      objectName: "hudLine"
       text: {
         var line = root.messageLine || root.holeWord || root.statusLine
-        if (root.soundAvailable) return line
-        var hint = "Sound needs qt6-multimedia"
+        if (root.soundAvailable || !root.soundNote) return line
+        var hint = root.soundNote
         return line ? (line + "  " + hint) : hint
       }
       color: root.tone("text")

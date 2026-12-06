@@ -76,6 +76,21 @@ function walk(dir) {
 
 walk(root)
 
+function assertSoundCommand(rel) {
+  const full = path.join(root, rel)
+  const text = fs.readFileSync(full, "utf8")
+  if (/sh\s+-c/.test(text) || /\bbash\b/.test(text) || /\/bin\/sh/.test(text) || /execDetached/.test(text))
+    fail("shell command in " + rel)
+  const lines = text.split("\n")
+  for (let i = 0; i < lines.length; i++) {
+    if (!/command/.test(lines[i])) continue
+    if (/[+]/.test(lines[i]) || /`/.test(lines[i]))
+      fail("string-built command in " + rel + ":" + (i + 1))
+  }
+}
+assertSoundCommand("SfxProc.qml")
+assertSoundCommand("Service.qml")
+
 if (qmlFiles.length === 0) {
   console.log("no qml yet")
   if (failed) process.exit(1)

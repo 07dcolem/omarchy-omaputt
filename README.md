@@ -46,7 +46,7 @@ Removal also leaves `~/.local/state/omarchy/omaputt/` on disk (scores, settings,
 
 Omarchy 4.6.0
 
-Sound needs the `qt6-multimedia` package, which a stock Omarchy 4.6 install does not include. Without it the game runs silent.
+Sound prefers QtMultimedia (`qt6-multimedia`). Stock Omarchy 4.6 does not include that package. OmaPutt then plays the bundled sounds with `/usr/bin/pw-play`, or with `/usr/bin/paplay` when `pw-play` is missing. If none of those is available, the game stays silent and the HUD says sound is unavailable. Sound starts muted, and mute is remembered.
 
 Last tested: Omarchy 4.6.0.r8857 (stock install) in a cua sandbox on 2026-12-06, tokyo-night and catppuccin-latte. Sound was not tested because stock Omarchy has no qt6-multimedia.
 
@@ -96,7 +96,7 @@ The course picker, pause menu, scorecard, settings, import list, and help list a
 
 ### Settings
 
-Settings is in the course list. Shake and mute apply to the round. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, and removes the icon only if the saved checksum still matches.
+Settings is in the course list. Shake and mute apply to the round. **Add to app launcher** is off until you turn it on. Turning it on writes one file, `~/.local/share/applications/omaputt.desktop`, and installs the plugin logo under `~/.local/share/icons/hicolor/` when that icon name is free. Turning it off removes that desktop file only if it is still the one OmaPutt wrote, removes the icon only if the saved checksum still matches, and drops the icon records. When the hicolor icon index is present, the icon cache is refreshed. That refresh never blocks the toggle.
 
 The launcher works only while the Omarchy shell is running. `omarchy-shell` forwards the open request to the shell. It does not start the shell. If `omaputt.png` is already someone else's file, the icon is installed as `omaputt-plugin` instead. If that name is taken too, the launcher entry uses a generic icon and the other files are left alone.
 
@@ -174,7 +174,7 @@ Export copies that JSON to the clipboard, or writes it under `~/.local/state/oma
 | `~/.local/state/omarchy/omaputt/index.json` | Checksums for courses this plugin wrote. A file without a matching checksum is left in place. |
 | `~/.local/state/omarchy/omaputt/export/` | Courses you exported. |
 | `~/.local/state/omarchy/omaputt/inbox/` | Your drop folder. Read only. |
-| `~/.local/state/omarchy/omaputt/launcher.json` | Paths and SHA-256 checksums of icon files this plugin installed. Removal deletes an icon only when both still match. |
+| `~/.local/state/omarchy/omaputt/launcher.json` | Paths and SHA-256 checksums of icon files this plugin installed. Removal deletes an icon only when both still match, then drops this record. |
 | `~/.local/share/applications/omaputt.desktop` | App launcher entry. Written only while Add to app launcher is on, and only if that file is missing or already marked `X-OmaPutt-Managed=true`. |
 | `~/.local/share/icons/hicolor/256x256/apps/omaputt.png` | Plugin logo, or `omaputt-plugin.png` when `omaputt.png` is already in use. |
 | `~/.local/share/icons/hicolor/scalable/apps/omaputt.svg` | Same icon as an SVG, under the same name. |

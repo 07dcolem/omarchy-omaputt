@@ -58,6 +58,9 @@ Item {
   property bool soundAvailable: false
   property bool soundArmed: false
   property bool soundGaveUp: false
+  property string soundBackend: ""
+  readonly property string soundMissingNote: "Sound unavailable (no QtMultimedia, pw-play or paplay)"
+  property string soundNote: ""
   // Real properties. QML objects reject ad-hoc fields, and jobs() used to throw.
   property var jobQueue: []
   property var panelClaims: []
@@ -171,7 +174,8 @@ Item {
   }
 
   // blockAllReads makes text() wait for each new path. A missing module
-  // never loads Sfx.qml, so the shell log stays quiet.
+  // never loads Sfx.qml, so the shell log stays quiet. The same probe decides
+  // whether SfxProc may use pw-play or paplay.
   function readQmldir(path) {
     mmProbe.path = path
     var text = ""
@@ -191,37 +195,70 @@ Item {
       }
     }
     mmProbe.path = ""
-    if (!found) {
-      soundGaveUp = true
-      soundAvailable = false
+    soundArmed = true
+    if (found) {
+      soundBackend = "qt"
+      sfxLoad.setSource(Qt.resolvedUrl("Sfx.qml"))
       return
     }
-    soundArmed = true
-    sfxLoad.setSource(Qt.resolvedUrl("Sfx.qml"))
+    soundBackend = "proc"
+    sfxLoad.setSource(Qt.resolvedUrl("SfxProc.qml"))
   }
 
   function noteSoundStatus() {
-    if (soundGaveUp && !soundAvailable) return
+    if (soundGaveUp) return
+    if (sfxLoad.status === Loader.Loading || sfxLoad.status === Loader.Null) return
+    var item = sfxLoad.item
+    if (sfxLoad.status === Loader.Ready && soundBackend === "proc") {
+      if (item && world) item.world = world
+      if (item && item.probePlayer && !item.ready) item.probePlayer()
+      var ok = !!(item && item.ready)
+      soundAvailable = ok
+      soundNote = ok ? "" : soundMissingNote
+      if (!ok) soundGaveUp = true
+      return
+    }
     if (sfxLoad.status === Loader.Ready) {
-      soundAvailable = sfxLoad.item !== null
-      if (!soundAvailable) soundGaveUp = true
+      soundAvailable = item !== null
+      soundNote = ""
+      if (!soundAvailable) {
+        soundBackend = "proc"
+        sfxLoad.setSource(Qt.resolvedUrl("SfxProc.qml"))
+      }
       return
     }
     if (sfxLoad.status === Loader.Error) {
+      if (soundBackend === "qt") {
+        soundBackend = "proc"
+        sfxLoad.setSource(Qt.resolvedUrl("SfxProc.qml"))
+        return
+      }
       soundGaveUp = true
       soundAvailable = false
-      sfxLoad.source = ""
+      soundNote = soundMissingNote
+    }
+  }
+
+  function hush() {
+    var item = null
+    try { item = sfxLoad.item } catch (err) { item = null }
+    if (item && item.silence) {
+      try { item.silence() } catch (err2) {}
     }
   }
 
   function drainSfx() {
-    if (!world || !world.sfx || !world.sfx.length) return
+    if (!world) return
+    var item = sfxLoad.item
+    if (item && soundBackend === "proc" && world && item.world !== world) item.world = world
+    var muted = !!(world.settings && world.settings.muted)
+    if (muted) hush()
+    if (!world.sfx || !world.sfx.length) return
     var names = world.sfx.splice(0, 8)
-    if (!soundAvailable || (world.settings && world.settings.muted)) return
-    var player = sfxLoad.item
-    if (!player || !player.play) return
+    if (!soundAvailable || muted) return
+    if (!item || !item.play) return
     for (var i = 0; i < names.length; i++) {
-      try { player.play(names[i]) } catch (err) {}
+      try { item.play(names[i]) } catch (err) {}
     }
   }
 
@@ -253,6 +290,7 @@ Item {
   function openFullscreen() { return showSurface("fullscreen") }
 
   function close() {
+    hush()
     surface = ""
     applyEditorFlag()
     syncWindow()
@@ -857,6 +895,7 @@ Item {
     armSound()
   }
   Component.onDestruction: {
+    hush()
     deadline.stop()
     grace.stop()
     if (proc.running) proc.signal(15)

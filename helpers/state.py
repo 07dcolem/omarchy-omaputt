@@ -1480,7 +1480,112 @@ def remove_icon(root, row):
         os.close(dfd)
 
 
+def hicolor_has_index(root):
+    """True when the user hicolor directory has a regular index.theme."""
+    try:
+        fd = open_chain(root, [".local", "share", "icons", "hicolor"], create=False)
+    except (FileNotFoundError, PermissionError, OSError):
+        return False
+    try:
+        try:
+            st = os.stat("index.theme", dir_fd=fd, follow_symlinks=False)
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode)
+    finally:
+        os.close(fd)
+
+
+def cache_binary():
+    return "/usr/bin/gtk-update-icon-cache"
+
+
+def _cache_bin_ok(path):
+    if path != "/usr/bin/gtk-update-icon-cache":
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+        return False
+    return os.path.isfile(path)
+
+
+def refresh_icon_cache(root, had_index=False, runner=None):
+    """Best-effort gtk-update-icon-cache. Never raises and never changes the toggle result."""
+    try:
+        if not had_index and not hicolor_has_index(root):
+            return
+        binary = cache_binary()
+        if not _cache_bin_ok(binary):
+            return
+        directory = os.path.join(_root_abs(root), ".local", "share", "icons", "hicolor")
+        if os.path.islink(directory) or not os.path.isdir(directory):
+            return
+        run = runner or subprocess.run
+        run(
+            [binary, "-q", "-t", directory],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+            env={"PATH": "/usr/bin"},
+        )
+    except Exception:
+        return
+
+
+def drop_icon_record(dirfd):
+    """Remove launcher.json when it is still this plugin's icon record.
+    A symlink, hard link, or unexpected file is left in place.
+    """
+    try:
+        st_path = os.stat("launcher.json", dir_fd=dirfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if stat.S_ISLNK(st_path.st_mode) or not stat.S_ISREG(st_path.st_mode):
+        return False
+    if st_path.st_uid != os.geteuid() or st_path.st_nlink != 1:
+        return False
+    try:
+        raw = read_file(dirfd, "launcher.json", MAX_SMALL, strict_mode=True)
+    except PermissionError:
+        return False
+    if raw is None:
+        return True
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("icons"), list):
+        return False
+    try:
+        st_now = os.stat("launcher.json", dir_fd=dirfd, follow_symlinks=False)
+    except OSError:
+        return False
+    if st_now.st_ino != st_path.st_ino or stat.S_ISLNK(st_now.st_mode) or st_now.st_nlink != 1:
+        return False
+    try:
+        os.unlink("launcher.json", dir_fd=dirfd)
+        os.fsync(dirfd)
+    except OSError:
+        return False
+    return True
+
+
 def _launcher_on(root):
+    had_index = hicolor_has_index(root)
+    try:
+        return _launcher_on_locked(root)
+    finally:
+        refresh_icon_cache(root, had_index)
+
+
+def _launcher_on_locked(root):
     state_fd = plugin_dir(root)
     lock = open_lock(state_fd)
     app_fd = None
@@ -1533,6 +1638,14 @@ def _launcher_on(root):
 
 
 def _launcher_off(root):
+    had_index = hicolor_has_index(root)
+    try:
+        return _launcher_off_locked(root)
+    finally:
+        refresh_icon_cache(root, had_index)
+
+
+def _launcher_off_locked(root):
     state_fd = plugin_dir(root)
     lock = open_lock(state_fd)
     app_fd = None
@@ -1567,6 +1680,9 @@ def _launcher_off(root):
                 if not remove_icon(root, row):
                     _say("Left an icon in place.")
                     rc = 3
+            if not drop_icon_record(state_fd):
+                _say("Left the icon record in place.")
+                rc = 3
         return rc
     finally:
         if app_fd is not None:

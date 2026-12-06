@@ -14,3 +14,6 @@
 - The aim direction shows before you charge. Slope shading and the terrain view show height. The hole card shows strokes, par, and the score word. The HUD shows Muted.
 - A new course is not written until Save. Import asks before it would otherwise keep unsaved editor work, and it never writes that course by itself. Save says Saved. Out-of-range par and heights are rejected.
 - Theme green, and the other hue roles, load from the theme file at startup and again on each theme change.
+- Sound prefers QtMultimedia. When that module is missing, the bundled sounds play through `pw-play`, or `paplay` if `pw-play` is missing. The round still starts muted. If none of those players exist, the HUD says sound is unavailable.
+- Add to app launcher refreshes the user icon cache when a hicolor index is present, on install and on removal. Turning it off drops the saved icon records.
+- The course picker offers Edit a copy before a round is loaded. It copies the highlighted course, or the last course when nothing is highlighted. The panel still cannot edit.

@@ -1,7 +1,9 @@
 import QtQuick
+import "tape.js" as Tape
 
 // Test double. It never starts python. A running=true assignment finishes
-// on the next turn with exit code 0 and no output.
+// on the next turn with exit code 0 and no output. pw-play and paplay stay
+// running until signal(), so the sound tests can see the cap and the kill.
 QtObject {
     id: root
 
@@ -17,12 +19,34 @@ QtObject {
     signal started()
     signal exited(int code)
 
-    function signal(sig) {}
+    function playerBin() {
+        var parts = command || []
+        return parts.length ? String(parts[0]) : ""
+    }
+
+    function isPlayer() {
+        var bin = playerBin()
+        return bin === "/usr/bin/pw-play" || bin === "/usr/bin/paplay"
+    }
+
+    function signal(sig) {
+        if (!isPlayer())
+            return
+        Tape.noteSignal()
+        if (running) {
+            running = false
+            exited(0)
+        }
+    }
     function write(text) {}
 
     onRunningChanged: {
         if (!running)
             return
+        if (isPlayer()) {
+            Tape.noteLaunch(command || [])
+            return
+        }
         console.log("omaputt-stub-process")
         var cmd = ""
         var parts = command || []

@@ -519,6 +519,148 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(self.desktop.exists())
         self.assertFalse(png.exists())
         self.assertFalse(svg.exists())
+        self.assertFalse((self.leaf / "launcher.json").exists())
+
+    def test_off_drops_icon_record_when_an_icon_stays(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        png = self.home / ".local/share/icons/hicolor/256x256/apps/omaputt.png"
+        png.write_bytes(b"TAMPERED")
+        rc, out, err = self.off()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Left an icon in place", err)
+        self.assertEqual(png.read_bytes(), b"TAMPERED")
+        self.assertFalse((self.leaf / "launcher.json").exists())
+
+    def test_off_leaves_untrusted_icon_record(self):
+        self.leaf.mkdir()
+        record = self.leaf / "launcher.json"
+        body = '{"version":1,"icons":"nope"}'
+        record.write_text(body)
+        os.chmod(record, 0o600)
+        rc, out, err = self.off()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(record.read_text(), body)
+
+    def _cache_calls(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((list(argv), kwargs))
+            return subprocess.CompletedProcess(argv, 0)
+
+        return calls, fake_run
+
+    def test_icon_cache_runs_after_on_and_off(self):
+        binary = "/usr/bin/gtk-update-icon-cache"
+        if not os.path.isfile(binary):
+            self.skipTest("gtk-update-icon-cache is not installed")
+        hicolor = self.home / ".local/share/icons/hicolor"
+        hicolor.mkdir(parents=True)
+        (hicolor / "index.theme").write_text("[Icon Theme]\nName=Hicolor\n")
+        calls, fake_run = self._cache_calls()
+        old = STATE.subprocess.run
+        STATE.subprocess.run = fake_run
+        try:
+            rc, out, err = self.on()
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.off()
+            self.assertEqual(rc, 0, err)
+        finally:
+            STATE.subprocess.run = old
+        self.assertEqual(len(calls), 2)
+        expect = [binary, "-q", "-t", str(hicolor)]
+        for argv, kwargs in calls:
+            self.assertEqual(argv, expect)
+            self.assertEqual(kwargs.get("timeout"), 2)
+            self.assertIsNot(kwargs.get("shell"), True)
+            self.assertEqual(kwargs.get("env"), {"PATH": "/usr/bin"})
+            self.assertNotIn("sh -c", " ".join(argv))
+
+    def test_icon_cache_skipped_without_index(self):
+        calls, fake_run = self._cache_calls()
+        old = STATE.subprocess.run
+        STATE.subprocess.run = fake_run
+        try:
+            rc, out, err = self.on()
+            self.assertEqual(rc, 0, err)
+            rc, out, err = self.off()
+            self.assertEqual(rc, 0, err)
+        finally:
+            STATE.subprocess.run = old
+        self.assertEqual(calls, [])
+
+    def test_icon_cache_skips_symlink_index(self):
+        hicolor = self.home / ".local/share/icons/hicolor"
+        hicolor.mkdir(parents=True)
+        target = hicolor / "notes.txt"
+        target.write_text("nope")
+        (hicolor / "index.theme").symlink_to(target)
+        calls, fake_run = self._cache_calls()
+        old = STATE.subprocess.run
+        STATE.subprocess.run = fake_run
+        try:
+            rc, out, err = self.on()
+            self.assertEqual(rc, 0, err)
+        finally:
+            STATE.subprocess.run = old
+        self.assertEqual(calls, [])
+        self.assertEqual(target.read_text(), "nope")
+
+    def test_icon_cache_had_index_and_missing_binary(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+
+        # had an index, but the directory is gone: do not launch.
+        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
+        self.assertEqual(calls, [])
+        hicolor = self.home / ".local/share/icons/hicolor"
+        hicolor.mkdir(parents=True)
+        (hicolor / "index.theme").write_text("index")
+        old = STATE._cache_bin_ok
+        STATE._cache_bin_ok = lambda path: False
+        try:
+            STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
+        finally:
+            STATE._cache_bin_ok = old
+        self.assertEqual(calls, [])
+        icons = self.home / ".local/share/icons"
+        moved = self.home / "moved-hicolor"
+        hicolor.rename(moved)
+        (icons / "hicolor").symlink_to(moved)
+        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
+        self.assertEqual(calls, [])
+        (icons / "hicolor").unlink()
+        moved.rename(hicolor)
+        if not os.path.isfile("/usr/bin/gtk-update-icon-cache"):
+            self.assertEqual(calls, [])
+            return
+        STATE.refresh_icon_cache(str(self.home), True, runner=fake_run)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "/usr/bin/gtk-update-icon-cache")
+        self.assertEqual(calls[0][1:], ["-q", "-t", str(hicolor)])
+
+    def test_icon_cache_failure_does_not_block_toggle(self):
+        hicolor = self.home / ".local/share/icons/hicolor"
+        hicolor.mkdir(parents=True)
+        (hicolor / "index.theme").write_text("index")
+
+        def boom(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, 2)
+
+        old = STATE.subprocess.run
+        STATE.subprocess.run = boom
+        try:
+            rc, out, err = self.on()
+            self.assertEqual(rc, 0, err)
+            self.assertTrue(self.desktop.is_file())
+            rc, out, err = self.off()
+            self.assertEqual(rc, 0, err)
+            self.assertFalse(self.desktop.exists())
+        finally:
+            STATE.subprocess.run = old
 
     def test_icon_replace_holds_the_old_bytes(self):
         icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
