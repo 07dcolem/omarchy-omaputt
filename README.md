@@ -48,7 +48,7 @@ Omarchy 4.6.0
 
 Sound needs the `qt6-multimedia` package, which a stock Omarchy 4.6 install does not include. Without it the game runs silent.
 
-Last tested: (filled in after sandbox test)
+Last tested: Omarchy 4.6.0.r8857 (stock install) in a cua sandbox on 2026-12-06, tokyo-night and catppuccin-latte. Sound was not tested because stock Omarchy has no qt6-multimedia.
 
 ## Usage
 
