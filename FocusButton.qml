@@ -18,6 +18,11 @@ Rectangle {
   property bool passPlay: false
 
   signal activated()
+  signal moveRequested(int dir)
+
+  property string menuId: ""
+  property int menuPos: -1
+  property bool arrowsMove: false
 
   objectName: "focus"
   implicitWidth: Math.max(64, labelText.implicitWidth + 28)
@@ -66,13 +71,20 @@ Rectangle {
     onClicked: root.activated()
   }
 
-  Keys.onPressed: function(event) {
+  function onKey(event) {
+    if (!event) return
     var aimKey = event.key === Qt.Key_Space || event.key === Qt.Key_Left || event.key === Qt.Key_Right
                  || event.key === Qt.Key_Up || event.key === Qt.Key_Down
                  || event.key === Qt.Key_A || event.key === Qt.Key_D
                  || event.key === Qt.Key_W || event.key === Qt.Key_S
     if (root.passPlay && aimKey) {
       event.accepted = false
+      return
+    }
+    if (root.arrowsMove && (event.key === Qt.Key_Up || event.key === Qt.Key_Down
+        || event.key === Qt.Key_W || event.key === Qt.Key_S)) {
+      root.moveRequested(event.key === Qt.Key_Up || event.key === Qt.Key_W ? -1 : 1)
+      event.accepted = true
       return
     }
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -82,4 +94,6 @@ Rectangle {
     }
     event.accepted = false
   }
+
+  Keys.onPressed: function(event) { root.onKey(event) }
 }

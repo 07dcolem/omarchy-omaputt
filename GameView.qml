@@ -66,6 +66,13 @@ Item {
   property string phaseName: "aim"
   property var bits: []
   property var menuItems: []
+  property var menuScroll: []
+  property var menuPin: []
+  property int menuIndex: 0
+  property int focusTries: 0
+  property real teeX: 1
+  property real teeY: 1
+  property string holeSummary: ""
   property string menuSig: ""
   property string helpBody: ""
   property string cardBody: ""
@@ -108,7 +115,20 @@ Item {
   onActiveChanged: if (active) {
     pull()
     canvas.requestPaint()
-    root.forceActiveFocus()
+    armFocus(false)
+  }
+
+  // The surface can become visible before the window is the active one.
+  // Retry until this view, or a control inside it, actually holds focus.
+  function armFocus(force) {
+    if (!active) return
+    if (!force) {
+      var held = controlFocused()
+      if (activeFocus || (held && held.visible !== false)) return
+    }
+    focusTries = 0
+    forceActiveFocus()
+    focusKick.restart()
   }
 
   function tone(key, fallback) {
@@ -124,7 +144,6 @@ Item {
     if (!ctx || !w || root.screenName !== "play" || root.terrainOn) return
     if (w.overlay || !w.sim || w.sim.phase !== "aim" || !w.aim) return
     var power = w.aim.power || 0
-    if (!w.aim.active || power <= 0.03) return
     var ink = tone("aim")
     var halo = tone("aimHalo")
     if (!ink || ink === "transparent") return
@@ -134,7 +153,10 @@ Item {
     var bx = w.sim.ball.x * tile
     var by = w.sim.ball.y * tile
     var dot = Math.max(3, tile * 0.16)
-    var len = Math.max(dot * 3, power * tile * 5.2)
+    // Zero power still shows a short stub and the arrowhead, so keyboard
+    // aim is visible before the player charges.
+    var stub = Math.max(dot * 4.2, tile * 0.95)
+    var len = Math.max(stub, power * tile * 5.2)
     var wing = Math.max(dot * 1.8, 8)
     var gap = dot * 1.45
     var start = Math.max(dot, tile * 0.24)
@@ -175,13 +197,16 @@ Item {
   }
 
   function rebuildMenu() {
-    var items = []
+    var scroll = []
+    var pin = []
     if (!api || !world) {
-      menuItems = items
+      menuScroll = scroll
+      menuPin = pin
+      menuItems = []
       return
     }
     if (overlayName === "pause") {
-      items = [
+      scroll = [
         { id: "resume", label: "Resume" },
         { id: "retry", label: "Retry hole" },
         { id: "picker", label: "Course picker" },
@@ -193,43 +218,52 @@ Item {
         { id: "close", label: "Close" }
       ]
     } else if (overlayName === "hole") {
-      items = [
+      scroll = [
         { id: "next", label: "Next hole" },
         { id: "retry", label: "Retry" },
         { id: "card", label: "Scorecard" },
         { id: "picker", label: "Course picker" }
       ]
-    } else if (overlayName === "card") {
-      items = [{ id: "resume", label: "Back" }]
-    } else if (overlayName === "help") {
-      items = [{ id: "resume", label: "Back" }]
+    } else if (overlayName === "card" || overlayName === "help") {
+      pin = [{ id: "resume", label: "Back" }]
     } else if (overlayName === "settings") {
-      items = [
+      scroll = [
         { id: "shake", label: shakeOn ? "Shake on" : "Shake off" },
         { id: "mute", label: muted ? "Muted" : "Sound on" },
         { id: "launcher", label: launcherOn ? "Add to app launcher: on" : "Add to app launcher: off" },
         { id: "resume", label: "Back" }
       ]
     } else if (overlayName === "import") {
-      items = [{ id: "clipboard", label: "Import from clipboard" }, { id: "inbox-refresh", label: "Refresh inbox" }]
+      scroll = [{ id: "clipboard", label: "Import from clipboard" }, { id: "inbox-refresh", label: "Refresh inbox" }]
       var names = inboxNames || []
       for (var i = 0; i < names.length && i < 50; i++)
-        items.push({ id: "inbox:" + names[i], label: names[i] })
-      items.push({ id: "resume", label: "Back" })
+        scroll.push({ id: "inbox:" + names[i], label: names[i] })
+      scroll.push({ id: "resume", label: "Back" })
+    } else if (overlayName === "import-ask") {
+      scroll = [
+        { id: "import-go", label: "Import anyway" },
+        { id: "import-back", label: "Back" }
+      ]
     } else if (screenName === "picker") {
       var list = api.courseList(world)
       for (var c = 0; c < list.length; c++) {
         var row = list[c]
         var best = row.best == null ? "" : ("  best " + row.best)
-        items.push({ id: "play:" + row.id, label: row.name + "  par " + row.par + best })
+        scroll.push({ id: "play:" + row.id, label: row.name + "  par " + row.par + best })
       }
       if (allowEditor) {
-        items.push({ id: "new", label: "New course" })
-        if (courseId) items.push({ id: "edit", label: "Edit a copy" })
+        pin.push({ id: "new", label: "New course" })
+        if (courseId) pin.push({ id: "edit", label: "Edit a copy" })
       }
-      items.push({ id: "settings", label: "Settings" })
+      pin.push({ id: "settings", label: "Settings" })
     }
-    menuItems = items
+    menuScroll = scroll
+    menuPin = pin
+    var all = []
+    for (var a = 0; a < scroll.length; a++) all.push(scroll[a])
+    for (var b = 0; b < pin.length; b++) all.push(pin[b])
+    menuItems = all
+    menuIndex = 0
   }
 
   function pull() {
@@ -271,8 +305,13 @@ Item {
       rows = hole.rows
       cupX = hole.cup.x
       cupY = hole.cup.y
+      if (hole.tee) {
+        teeX = hole.tee.x
+        teeY = hole.tee.y
+      }
       ornamentMill = hole.ornament === "mill"
     }
+    holeSummary = strokes + " strokes, par " + par + (holeWord ? ", " + holeWord : "")
     if (world.sim && world.sim.ball) {
       ballX = world.sim.ball.x
       ballY = world.sim.ball.y
@@ -296,7 +335,7 @@ Item {
     bits = nextBits
     var editRev = screenName === "editor" ? (world.revision || 0) : 0
     var holeId = hole && hole.id ? hole.id : ""
-    var key = [courseId, holeId, cols, rows, editRev, tone("void"), tone("turf"), width, height].join("|")
+    var key = [courseId, holeId, cols, rows, editRev, tone("void"), tone("turf"), width, height, terrainOn ? "terrain" : "flat"].join("|")
     if (key !== paintKey) {
       paintKey = key
       canvas.requestPaint()
@@ -315,7 +354,7 @@ Item {
       helpBody = helpFor(screenName, overlayName)
       cardBody = cardFor()
       if (menuItems.length) Qt.callLater(function() { Qt.callLater(root.focusFirst) })
-      else if (active) Qt.callLater(function() { root.forceActiveFocus() })
+      else if (active) Qt.callLater(function() { root.armFocus(true) })
     }
     var asked = api.takeSurfaceRequest(world)
     if (asked) surfaceRequested(asked)
@@ -331,10 +370,10 @@ Item {
     if (overlay === "import")
       return "Import\nEnter activates the focused row.\nEsc closes this list."
     if (screen === "editor")
-      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab reaches the toolbar. Done leaves the editor. Esc closes."
+      return "Editor\nArrows or WASD move the cursor. Shift moves four tiles.\n[ and ] cycle tools. Space or Enter paints.\n+ and - or Page Up and Page Down change height.\nCtrl+Z undoes. Ctrl+Shift+Z redoes.\nTab and Shift+Tab move through the name fields and the toolbar.\nReturn commits a name and moves on. Esc leaves a field for the map.\nDone leaves the editor. Esc closes the surface when no field is focused."
     if (screen === "picker")
       return "Courses\nArrows move. Enter plays the focused course.\nF cycles panel, window, and full screen.\nCtrl+1 panel, Ctrl+2 window, Ctrl+3 full screen."
-    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P or Esc pauses. ? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
+    return "Play\nDrag back from the ball and release to putt.\nLeft and Right, or A and D, rotate aim. Shift is fine.\nUp and Down, or W and S, nudge power.\nSpace charges. Hold Space to add more. Enter putts.\nThe aim mark shows the direction before you charge.\nR retries. N or Enter on the card goes to the next hole.\nT terrain view. Arrows pan. + and - zoom.\nM mutes. P pauses. Esc closes the top overlay, then the surface.\n? or F1 is this list.\nF cycles surfaces. Ctrl+1, Ctrl+2, Ctrl+3 pick one.\nE edits. The panel cannot edit."
   }
 
   function cardFor() {
@@ -366,6 +405,8 @@ Item {
     else if (id === "new") api.openEditorNew(world)
     else if (id === "edit") api.editCopy(world, courseId)
     else if (id === "settings") api.setOverlay(world, "settings")
+    else if (id === "import-go") { if (api.confirmImport) api.confirmImport(world) }
+    else if (id === "import-back") { if (api.cancelImport) api.cancelImport(world) }
     else if (id === "clipboard") clipboardRequested()
     else if (id === "inbox-refresh") inboxRefresh()
     else if (id.indexOf("inbox:") === 0) inboxRequested(id.substring(6))
@@ -411,10 +452,72 @@ Item {
     return true
   }
 
+  function menuTotal() {
+    return (menuScroll ? menuScroll.length : 0) + (menuPin ? menuPin.length : 0)
+  }
+
+  function focusMenuIndex(index) {
+    var scrollN = menuScroll ? menuScroll.length : 0
+    var total = menuTotal()
+    if (total < 1) return
+    if (index < 0) index = 0
+    if (index >= total) index = total - 1
+    menuIndex = index
+    if (index < scrollN) {
+      if (menuList) menuList.positionViewAtIndex(index, ListView.Contain)
+      var row = menuList ? menuList.itemAtIndex(index) : null
+      if (row) row.forceActiveFocus()
+      else Qt.callLater(function() {
+        if (!menuList || root.menuIndex !== index) return
+        var later = menuList.itemAtIndex(index)
+        if (later) later.forceActiveFocus()
+      })
+      return
+    }
+    if (pinRep) {
+      var pin = pinRep.itemAt(index - scrollN)
+      if (pin) pin.forceActiveFocus()
+    }
+  }
+
+  function focusMenuStep(dir) {
+    var total = menuTotal()
+    if (total < 1) return
+    var idx = menuIndex
+    var held = controlFocused()
+    if (held && typeof held.menuPos === "number" && held.menuPos >= 0) idx = held.menuPos
+    if (idx < 0) idx = 0
+    else idx += dir
+    if (idx < 0) idx = 0
+    if (idx >= total) idx = total - 1
+    focusMenuIndex(idx)
+  }
+
+  function activateMenu() {
+    var held = controlFocused()
+    if (held && held.menuId) {
+      act(held.menuId)
+      return
+    }
+    var all = menuItems || []
+    if (menuIndex >= 0 && menuIndex < all.length && all[menuIndex]) act(all[menuIndex].id)
+  }
+
   function focusFirst() {
-    if (!showMenu || !menuRep || !menuRep.count) return
-    var item = menuRep.itemAt(0)
-    if (item) item.forceActiveFocus()
+    if (!showMenu) return
+    focusMenuIndex(0)
+  }
+
+  function stepEditorFocus(dir) {
+    var items = focusables()
+    if (!items.length) return false
+    var idx = -1
+    for (var i = 0; i < items.length; i++) if (items[i].activeFocus) idx = i
+    var next
+    if (idx < 0) next = dir < 0 ? items[items.length - 1] : items[0]
+    else next = items[(idx + dir + items.length) % items.length]
+    if (next) next.forceActiveFocus()
+    return true
   }
 
   function editorBlocked() {
@@ -437,7 +540,7 @@ Item {
     var arrows = event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
     var wasd = event.key === Qt.Key_A || event.key === Qt.Key_D || event.key === Qt.Key_W || event.key === Qt.Key_S
     var playing = screenName === "play" && !overlayName && !terrainOn
-    if (!playing && held && held.objectName === "focus" && (arrows || wasd)) {
+    if (!showMenu && !playing && held && held.objectName === "focus" && (arrows || wasd)) {
       var dir = (event.key === Qt.Key_Left || event.key === Qt.Key_Up || event.key === Qt.Key_A || event.key === Qt.Key_W) ? -1 : 1
       moveFocus(dir)
       event.accepted = true
@@ -468,6 +571,11 @@ Item {
       return
     }
     if (event.key === Qt.Key_Escape) {
+      var lineNow = controlFocused()
+      if (lineNow && lineNow.objectName === "line" && lineNow.activeFocus && lineNow.onKey) {
+        lineNow.onKey(event)
+        return
+      }
       if (overlayName) api.closeOverlay(world)
       else closeRequested()
       event.accepted = true
@@ -487,6 +595,28 @@ Item {
       menuSig = ""
       return
     }
+    if (showMenu) {
+      var menuUp = event.key === Qt.Key_Up || event.key === Qt.Key_W
+      var menuDown = event.key === Qt.Key_Down || event.key === Qt.Key_S
+      if ((overlayName === "help" || overlayName === "card") && (menuUp || menuDown)
+          && infoFlick && infoFlick.contentHeight > infoFlick.height + 4) {
+        var delta = (menuDown ? 1 : -1) * Math.max(24, infoFlick.height * 0.35)
+        var maxY = Math.max(0, infoFlick.contentHeight - infoFlick.height)
+        infoFlick.contentY = Math.max(0, Math.min(maxY, infoFlick.contentY + delta))
+        event.accepted = true
+        return
+      }
+      if (menuUp || menuDown) {
+        focusMenuStep(menuUp ? -1 : 1)
+        event.accepted = true
+        return
+      }
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+        activateMenu()
+        event.accepted = true
+        return
+      }
+    }
     if (overlayName) return
     if (event.key === Qt.Key_E && !ctrl) {
       if (!allowEditor) editorBlocked()
@@ -499,6 +629,21 @@ Item {
       return
     }
     if (screenName === "editor" && allowEditor) {
+      var heldEdit = controlFocused()
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        stepEditorFocus((event.key === Qt.Key_Backtab || shift) ? -1 : 1)
+        event.accepted = true
+        return
+      }
+      if (heldEdit && heldEdit.objectName === "line" && heldEdit.onKey) {
+        heldEdit.onKey(event)
+        return
+      }
+      if (heldEdit && heldEdit.objectName === "focus" && heldEdit.onKey
+          && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+        heldEdit.onKey(event)
+        return
+      }
       var step = shift ? 4 : 1
       if (event.key === Qt.Key_Left || event.key === Qt.Key_A) api.editorMove(world, -step, 0)
       else if (event.key === Qt.Key_Right || event.key === Qt.Key_D) api.editorMove(world, step, 0)
@@ -555,6 +700,29 @@ Item {
     repeat: true
     running: root.active && root.world && root.api
     onTriggered: root.pull()
+  }
+
+  Timer {
+    id: focusKick
+    interval: 50
+    repeat: true
+    onTriggered: {
+      root.focusTries += 1
+      if (!root.active || root.focusTries > 20) {
+        stop()
+        return
+      }
+      if (root.activeFocus) {
+        stop()
+        return
+      }
+      var held = root.controlFocused()
+      if (held && held.visible !== false) {
+        stop()
+        return
+      }
+      root.forceActiveFocus()
+    }
   }
 
   Rectangle {
@@ -628,6 +796,15 @@ Item {
         color: root.tone("textDim")
         font.family: root.fontFamily
         font.pixelSize: Math.max(12, Math.round(root.hudText * 0.62))
+        textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      Text {
+        visible: root.muted
+        text: "Muted"
+        color: root.tone("textDim")
+        font.family: root.fontFamily
+        font.pixelSize: Math.max(11, Math.round(root.hudText * 0.55))
         textFormat: Text.PlainText
         anchors.verticalCenter: parent.verticalCenter
       }
@@ -740,12 +917,29 @@ Item {
           var shade = PaletteJs.OmaPalette.shade
           var cols = hole.cols
           var rows = hole.rows
+          function heightAt(col, row) {
+            if (!hole.heights || col < 0 || row < 0 || col >= cols || row >= rows) return 0
+            var hv = hole.heights[row * cols + col]
+            return hv || 0
+          }
+          var hMin = 0
+          var hMax = 0
+          var haveH = false
+          if (hole.heights) {
+            for (var hi = 0; hi < hole.heights.length; hi++) {
+              var sample = hole.heights[hi] || 0
+              if (!haveH) { hMin = sample; hMax = sample; haveH = true }
+              else {
+                if (sample < hMin) hMin = sample
+                if (sample > hMax) hMax = sample
+              }
+            }
+          }
+          var hSpan = Math.max(0.2, hMax - hMin)
           for (var r = 0; r < rows; r++) {
             for (var c = 0; c < cols; c++) {
               var surf = hole.surfaces[r * cols + c]
-              var h = hole.heights ? (hole.heights[r * cols + c] || 0) : 0
-              if (h > 8) h = 8
-              if (h < -2) h = -2
+              var h = heightAt(c, r)
               var base = pal.rough
               var alt = base
               if (surf === "green") {
@@ -769,11 +963,47 @@ Item {
               }
               var color = ((c + r) % 2 === 0) ? base : alt
               if (!color) continue
-              try { color = shade(color, h) } catch (e) {}
+              var lift = haveH ? ((h - hMin) / hSpan - 0.5) * (root.terrainOn ? 10 : 4) : 0
+              try { color = shade(color, lift) } catch (e) {}
               var x = c * tile
               var y = r * tile
               ctx.fillStyle = color
               ctx.fillRect(x, y, tile + 0.5, tile + 0.5)
+              // Downhill edge is darker, uphill edge is lighter. Terrain view
+              // uses a wider band plus contour lines so the slope reads clearly.
+              var west = h - heightAt(c - 1, r)
+              var north = h - heightAt(c, r - 1)
+              var mag = root.terrainOn ? 3.2 : 1.3
+              var strip = Math.max(2, tile * (root.terrainOn ? 0.34 : 0.22))
+              function edge(delta, x0, y0, w0, h0) {
+                if (delta > 0.03) {
+                  try { ctx.fillStyle = shade(color, -mag) } catch (e4) { return }
+                  ctx.fillRect(x0, y0, w0, h0)
+                } else if (delta < -0.03) {
+                  try { ctx.fillStyle = shade(color, mag * 0.65) } catch (e5) { return }
+                  ctx.fillRect(x0, y0, w0, h0)
+                }
+              }
+              edge(west, x, y, strip, tile + 0.5)
+              edge(north, x, y, tile + 0.5, strip)
+              if (root.terrainOn) {
+                var step = 0.35
+                var band = Math.floor((h - hMin) / step)
+                var bandE = Math.floor((heightAt(c + 1, r) - hMin) / step)
+                var bandS = Math.floor((heightAt(c, r + 1) - hMin) / step)
+                try { ctx.strokeStyle = shade(color, -6) } catch (e6) { ctx.strokeStyle = pal.shadow || color }
+                ctx.lineWidth = Math.max(1, tile * 0.07)
+                ctx.beginPath()
+                if (band !== bandE) {
+                  ctx.moveTo(x + tile, y)
+                  ctx.lineTo(x + tile, y + tile)
+                }
+                if (band !== bandS) {
+                  ctx.moveTo(x, y + tile)
+                  ctx.lineTo(x + tile, y + tile)
+                }
+                ctx.stroke()
+              }
               if (surf === "sand" && pal.sand) {
                 var rake = pal.shadow || color
                 try { rake = shade(pal.sand, h - 1.2) } catch (e2) {}
@@ -897,7 +1127,19 @@ Item {
       }
 
       Rectangle {
-        visible: root.screenName === "play" || root.screenName === "editor"
+        visible: root.screenName === "editor" && root.holeObj
+        x: root.teeX * root.tile - root.tile * 0.18
+        y: root.teeY * root.tile - root.tile * 0.18
+        width: root.tile * 0.36
+        height: root.tile * 0.36
+        radius: 2
+        color: "transparent"
+        border.width: 2
+        border.color: root.tone("text")
+      }
+
+      Rectangle {
+        visible: root.screenName === "play"
         x: root.ballX * root.tile - root.tile * 0.14
         y: root.ballY * root.tile - root.tile * 0.14
         width: root.tile * 0.28
@@ -1118,6 +1360,18 @@ Item {
       }
     }
 
+    Text {
+      id: editorStatus
+      width: parent.width
+      visible: root.statusLine !== ""
+      text: root.statusLine
+      color: root.tone("text")
+      font.family: root.fontFamily
+      font.pixelSize: 13
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+    }
+
     Flow {
       width: parent.width
       spacing: 4
@@ -1227,9 +1481,23 @@ Item {
 
     Rectangle {
       id: menuCard
+      objectName: "menuCard"
       anchors.centerIn: parent
       width: Math.min(parent.width - 28, 460)
-      height: Math.min(parent.height - 24, cardCol.implicitHeight + 28)
+      // Row height is estimated so the card size does not depend on the
+      // list viewport. A short list fits. A long list scrolls inside the card.
+      readonly property bool infoOn: root.overlayName === "help" || root.overlayName === "card"
+      readonly property int scrollCount: root.menuScroll ? root.menuScroll.length : 0
+      readonly property real scrollEst: scrollCount > 0 ? scrollCount * 48 : 0
+      readonly property real infoEst: infoOn ? infoText.implicitHeight : 0
+      readonly property real pinEst: pinCol.implicitHeight
+      readonly property real headEst: headerCol.implicitHeight
+      readonly property real gaps: (infoOn ? 8 : 0) + (scrollCount > 0 ? 8 : 0) + (pinEst > 0 ? 8 : 0)
+      readonly property real chrome: 28 + headEst + pinEst + gaps
+      readonly property real need: chrome + infoEst + scrollEst
+      readonly property real avail: Math.max(80, parent.height - 24)
+      readonly property real body: Math.max(0, height - chrome)
+      height: Math.min(avail, Math.max(80, need))
       radius: 10
       color: root.tone("panel")
       border.width: 2
@@ -1237,7 +1505,7 @@ Item {
       clip: true
 
       Column {
-        id: cardCol
+        id: headerCol
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -1247,7 +1515,7 @@ Item {
         Item {
           id: titleMarkBox
           width: parent.width
-          height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + 4 : 0
+          height: (root.screenName === "picker" && root.overlayName === "") ? titleLogo.implicitHeight + titleWord.implicitHeight + 6 : 0
           visible: height > 0
           LogoGlyph {
             id: titleLogo
@@ -1260,15 +1528,29 @@ Item {
             focus: false
             activeFocusOnTab: false
           }
+          Text {
+            id: titleWord
+            objectName: "titleWord"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: titleLogo.bottom
+            anchors.topMargin: 2
+            text: "OmaPutt"
+            color: root.tone("text")
+            font.family: root.fontFamily
+            font.pixelSize: root.hostName === "panel" ? 14 : 22
+            font.bold: true
+            textFormat: Text.PlainText
+          }
         }
 
         Text {
           width: parent.width
-          text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? root.holeWord : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
+          text: root.overlayName === "help" ? "Keys" : root.overlayName === "card" ? "Scorecard" : root.overlayName === "hole" ? (root.holeSummary || root.holeWord) : root.overlayName === "pause" ? "Paused" : root.overlayName === "settings" ? "Settings" : root.overlayName === "import" || root.overlayName === "import-ask" ? "Import" : root.screenName === "picker" ? "Courses" : "OmaPutt"
           color: root.tone("text")
           font.family: root.fontFamily
-          font.pixelSize: Math.max(16, Math.min(22, root.hudText))
+          font.pixelSize: root.overlayName === "hole" ? Math.max(15, Math.min(18, root.hudText)) : Math.max(16, Math.min(22, root.hudText))
           font.bold: true
+          wrapMode: Text.WordWrap
           textFormat: Text.PlainText
         }
 
@@ -1294,53 +1576,111 @@ Item {
           textFormat: Text.PlainText
         }
 
-        Flickable {
+        Text {
           width: parent.width
-          height: (root.overlayName === "help" || root.overlayName === "card") ? Math.min(info.implicitHeight, root.hostName === "panel" ? 120 : 180) : 0
-          contentHeight: info.implicitHeight
-          clip: true
-          visible: root.overlayName === "help" || root.overlayName === "card"
-          Text {
-            id: info
-            width: parent.width
-            text: root.overlayName === "card" ? root.cardBody : root.helpBody
-            color: root.tone("text")
-            font.family: root.fontFamily
-            font.pixelSize: Math.max(13, Math.min(16, root.hudText))
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-          }
+          visible: root.overlayName === "import-ask"
+          text: "This course is not saved. Import keeps it in the editor and does not write it."
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
         }
+      }
 
-        Flickable {
-          id: menuFlick
-          width: parent.width
-          height: Math.min(menuCol.implicitHeight, root.hostName === "panel" ? 220 : 320)
-          contentHeight: menuCol.implicitHeight
-          clip: true
-          Column {
-            id: menuCol
-            width: parent.width
-            spacing: 4
-            Repeater {
-              id: menuRep
-              model: root.menuItems
-              FocusButton {
-                required property var modelData
-                required property int index
-                width: menuCol.width
-                label: modelData.label
-                fill: modelData.id === "next" ? root.tone("button") : root.tone("panel")
-                ink: modelData.id === "next" ? root.tone("buttonText") : root.tone("text")
-                edge: root.tone("panelEdge")
-                ring: root.tone("focus")
-                fontFamily: root.fontFamily
-                fontPixelSize: Math.max(14, Math.min(18, root.hudText))
-                onActivated: root.act(modelData.id)
-                KeyNavigation.up: index > 0 ? menuRep.itemAt(index - 1) : null
-                KeyNavigation.down: index + 1 < menuRep.count ? menuRep.itemAt(index + 1) : null
-              }
-            }
+      Flickable {
+        id: infoFlick
+        objectName: "infoFlick"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        anchors.top: headerCol.bottom
+        anchors.topMargin: menuCard.infoOn ? 8 : 0
+        visible: menuCard.infoOn
+        clip: true
+        interactive: true
+        boundsBehavior: Flickable.StopAtBounds
+        height: menuCard.infoOn ? menuCard.body : 0
+        contentHeight: infoText.implicitHeight
+        Text {
+          id: infoText
+          width: infoFlick.width
+          text: root.overlayName === "card" ? root.cardBody : root.helpBody
+          color: root.tone("text")
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(13, Math.min(16, root.hudText))
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+        }
+      }
+
+      ListView {
+        id: menuList
+        objectName: "menuList"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        anchors.top: headerCol.bottom
+        anchors.topMargin: menuCard.scrollCount > 0 ? 8 : 0
+        visible: menuCard.scrollCount > 0
+        clip: true
+        interactive: true
+        keyNavigationEnabled: false
+        boundsBehavior: Flickable.StopAtBounds
+        height: menuCard.scrollCount > 0 ? menuCard.body : 0
+        model: root.menuScroll
+        spacing: 4
+        cacheBuffer: 240
+        delegate: FocusButton {
+          required property var modelData
+          required property int index
+          width: menuList.width
+          label: modelData.label
+          menuId: modelData.id
+          menuPos: index
+          arrowsMove: true
+          fill: modelData.id === "next" ? root.tone("button") : root.tone("panel")
+          ink: modelData.id === "next" ? root.tone("buttonText") : root.tone("text")
+          edge: root.tone("panelEdge")
+          ring: root.tone("focus")
+          fontFamily: root.fontFamily
+          fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+          onMoveRequested: function(dir) { root.focusMenuStep(dir) }
+          onActivated: root.act(modelData.id)
+        }
+      }
+
+      Column {
+        id: pinCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 14
+        anchors.rightMargin: 14
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 14
+        spacing: 4
+        visible: root.menuPin && root.menuPin.length > 0
+        Repeater {
+          id: pinRep
+          model: root.menuPin
+          FocusButton {
+            required property var modelData
+            required property int index
+            width: pinCol.width
+            label: modelData.label
+            menuId: modelData.id
+            menuPos: (root.menuScroll ? root.menuScroll.length : 0) + index
+            arrowsMove: true
+            fill: root.tone("panel")
+            ink: root.tone("text")
+            edge: root.tone("panelEdge")
+            ring: root.tone("focus")
+            fontFamily: root.fontFamily
+            fontPixelSize: Math.max(14, Math.min(18, root.hudText))
+            onMoveRequested: function(dir) { root.focusMenuStep(dir) }
+            onActivated: root.act(modelData.id)
           }
         }
       }

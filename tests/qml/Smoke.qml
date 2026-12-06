@@ -92,10 +92,37 @@ Window {
         })
         obj.pull()
         var named = obj.holeName && obj.holeName.length > 0
-        if (world.sim.strokes > before && obj.strokes > before && named && obj.width > 0)
-            root.note(0, "PASS smoke strokes " + obj.strokes + " hole " + obj.holeName + " width " + obj.width)
-        else
+        if (!(world.sim.strokes > before && obj.strokes > before && named && obj.width > 0)) {
             root.note(1, "FAIL smoke width " + obj.width + " strokes " + world.sim.strokes + " view " + obj.strokes + " hole " + obj.holeName)
+            return
+        }
+        thief.forceActiveFocus()
+        obj.active = false
+        obj.active = true
+        if (!obj.activeFocus) {
+            root.note(1, "FAIL smoke focus after show")
+            return
+        }
+        obj.handleKey({
+            key: Qt.Key_P,
+            modifiers: 0,
+            text: "",
+            isAutoRepeat: false,
+            accepted: false
+        })
+        obj.pull()
+        if (obj.overlayName !== "pause") {
+            root.note(1, "FAIL smoke key after show " + obj.overlayName)
+            return
+        }
+        root.note(0, "PASS smoke strokes " + obj.strokes + " hole " + obj.holeName + " width " + obj.width)
+    }
+
+    Item {
+        id: thief
+        width: 4
+        height: 4
+        focus: true
     }
 
     Timer {

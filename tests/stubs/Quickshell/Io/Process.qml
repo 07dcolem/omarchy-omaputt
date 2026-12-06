@@ -24,9 +24,17 @@ QtObject {
         if (!running)
             return
         console.log("omaputt-stub-process")
+        var cmd = ""
+        var parts = command || []
+        for (var i = 0; i < parts.length; i++) cmd += parts[i] + " "
+        var payload = ""
+        if (cmd.indexOf("read-theme") >= 0)
+            payload = "{\"blue\":\"#7aa2f7\",\"green\":\"#9ece6a\"}"
         Qt.callLater(function () {
             if (!root.running)
                 return
+            if (payload && stdout && stdout.read)
+                stdout.read(payload)
             root.running = false
             root.exited(0)
         })

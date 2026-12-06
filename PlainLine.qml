@@ -19,6 +19,88 @@ FocusScope {
   signal accepted(string value)
   signal rejected()
 
+  function stepFocus(forward) {
+    var nxt = root.nextItemInFocusChain(!!forward)
+    if (nxt && nxt !== root) nxt.forceActiveFocus()
+  }
+
+  function onKey(event) {
+    if (!event) return
+    if (!root.activeFocus) return
+    event.accepted = false
+    if (event.matches && (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut))) {
+      event.accepted = true
+      return
+    }
+    // Undo and surface keys belong to the game, not this line.
+    var mods = event.modifiers || 0
+    if ((mods & Qt.ControlModifier) || (mods & Qt.MetaModifier))
+      return
+    if (event.key === Qt.Key_Tab) {
+      root.stepFocus(true)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Backtab) {
+      root.stepFocus(false)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Up || event.key === Qt.Key_Down)
+      return
+    if (event.key === Qt.Key_Escape) {
+      root.editing = false
+      root.draft = root.text
+      root.rejected()
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      var next = root.draft.replace(/^\s+|\s+$/g, "")
+      root.accepted(next)
+      root.stepFocus(true)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Backspace) {
+      if (root.cursor > 0) {
+        root.draft = root.draft.slice(0, root.cursor - 1) + root.draft.slice(root.cursor)
+        root.cursor -= 1
+      }
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Delete) {
+      root.draft = root.draft.slice(0, root.cursor) + root.draft.slice(root.cursor + 1)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Left) {
+      root.cursor = Math.max(0, root.cursor - 1)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Right) {
+      root.cursor = Math.min(root.draft.length, root.cursor + 1)
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_Home) {
+      root.cursor = 0
+      event.accepted = true
+      return
+    }
+    if (event.key === Qt.Key_End) {
+      root.cursor = root.draft.length
+      event.accepted = true
+      return
+    }
+    if (event.text && event.text.length === 1 && event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab) {
+      root.insert(event.text)
+      event.accepted = true
+    }
+  }
+
   objectName: "line"
 
   property string draft: ""
@@ -110,67 +192,5 @@ FocusScope {
     onTriggered: root.caretOn = !root.caretOn
   }
 
-  Keys.onPressed: function(event) {
-    if (!root.activeFocus) return
-    event.accepted = false
-    if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
-      event.accepted = true
-      return
-    }
-    // Undo and surface keys belong to the game, not this line.
-    if ((event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.MetaModifier))
-      return
-    if (event.key === Qt.Key_Up || event.key === Qt.Key_Down)
-      return
-    if (event.key === Qt.Key_Escape) {
-      root.editing = false
-      root.draft = root.text
-      root.rejected()
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-      var next = root.draft.replace(/^\s+|\s+$/g, "")
-      root.accepted(next)
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Backspace) {
-      if (root.cursor > 0) {
-        root.draft = root.draft.slice(0, root.cursor - 1) + root.draft.slice(root.cursor)
-        root.cursor -= 1
-      }
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Delete) {
-      root.draft = root.draft.slice(0, root.cursor) + root.draft.slice(root.cursor + 1)
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Left) {
-      root.cursor = Math.max(0, root.cursor - 1)
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Right) {
-      root.cursor = Math.min(root.draft.length, root.cursor + 1)
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_Home) {
-      root.cursor = 0
-      event.accepted = true
-      return
-    }
-    if (event.key === Qt.Key_End) {
-      root.cursor = root.draft.length
-      event.accepted = true
-      return
-    }
-    if (event.text && event.text.length === 1) {
-      root.insert(event.text)
-      event.accepted = true
-    }
-  }
+  Keys.onPressed: function(event) { root.onKey(event) }
 }

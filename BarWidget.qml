@@ -103,6 +103,7 @@ BarWidget {
     bar: root.bar
     open: root.service && root.service.surface === "panel" && root.service.panelOwner === root
     focusTarget: gameView
+    onOpenChanged: if (open && gameView) gameView.armFocus(false)
     contentWidth: 440
     contentHeight: 640
 

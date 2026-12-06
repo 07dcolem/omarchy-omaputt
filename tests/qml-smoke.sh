@@ -33,6 +33,8 @@ run_one() {
 
 run_one smoke qml6 "$ROOT/tests/qml/Smoke.qml" -- "$GV"
 run_one play qml6 "$ROOT/tests/qml/PlayHole.qml" -- "$GV"
+run_one menus qml6 "$ROOT/tests/qml/Menus.qml" -- "$GV"
+run_one editor qml6 "$ROOT/tests/qml/Editor.qml" -- "$GV"
 run_one jobs env \
   QML_IMPORT_PATH="$ROOT/tests/stubs${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}" \
   QML2_IMPORT_PATH="$ROOT/tests/stubs${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}" \

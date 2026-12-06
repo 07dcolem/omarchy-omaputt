@@ -8,4 +8,9 @@
 - Course colors come from the active Omarchy theme. Sounds are generated offline and start muted.
 - Scores, settings, and custom courses are stored under `~/.local/state/omarchy/omaputt/`.
 - Settings includes Add to app launcher, off by default. Turning it on writes `omaputt.desktop` and the plugin icon. Turning it off, or `helpers/state.py launcher-remove`, deletes only those files.
-- The course list shows the OmaPutt mark in the theme accent, with the ball in the theme's ball color.
+- The course list shows the OmaPutt mark in the theme accent, with the ball in the theme's ball color, and the word OmaPutt under the mark.
+- Course, pause, settings, import, scorecard, and help lists scroll so the focused row stays on the card. New course, Edit a copy, and Settings stay pinned under the course list.
+- Tab, Shift+Tab, and Return move through the editor fields. Esc leaves a field for the map. P pauses. Esc closes the top overlay, then the surface.
+- The aim direction shows before you charge. Slope shading and the terrain view show height. The hole card shows strokes, par, and the score word. The HUD shows Muted.
+- A new course is not written until Save. Import asks before it would otherwise keep unsaved editor work, and it never writes that course by itself. Save says Saved. Out-of-range par and heights are rejected.
+- Theme green, and the other hue roles, load from the theme file at startup and again on each theme change.

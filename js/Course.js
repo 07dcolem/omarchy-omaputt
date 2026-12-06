@@ -107,7 +107,14 @@ var OmaCourse = (function () {
     return typeof value === "number" && Number.isFinite(value)
   }
 
-  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v) }
+  // Out-of-range numbers are rejected. Callers must not clamp them into range.
+  function inRange(value, lo, hi) {
+    return finiteNumber(value) && value >= lo && value <= hi
+  }
+
+  function wholeNumber(value) {
+    return finiteNumber(value) && Math.floor(value) === value
+  }
 
   function playableAt(surfaces, cols, rows, x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return false
@@ -130,8 +137,8 @@ var OmaCourse = (function () {
     if (typeof raw[0] === "number") {
       if (raw.length !== n) return fail("heights")
       for (var i = 0; i < raw.length; i++) {
-        if (!finiteNumber(raw[i])) return fail("heightval")
-        flat.push(clamp(raw[i], -1.5, 8))
+        if (!inRange(raw[i], -1.5, 8)) return fail("heightval")
+        flat.push(raw[i])
       }
       return { ok: true, heights: flat }
     }
@@ -141,8 +148,8 @@ var OmaCourse = (function () {
         var row = raw[r]
         if (!Array.isArray(row) || row.length !== cols) return fail("heights")
         for (var c = 0; c < row.length; c++) {
-          if (!finiteNumber(row[c])) return fail("heightval")
-          flat.push(clamp(row[c], -1.5, 8))
+          if (!inRange(row[c], -1.5, 8)) return fail("heightval")
+          flat.push(row[c])
         }
       }
       return { ok: true, heights: flat }
@@ -154,8 +161,8 @@ var OmaCourse = (function () {
         if (typeof line !== "string" || line.length !== cols) return fail("heights")
         for (var cs = 0; cs < line.length; cs++) {
           var ch = line.charAt(cs)
-          if (ch < "0" || ch > "9") return fail("heightval")
-          flat.push(clamp(Number(ch), 0, 8))
+          if (ch < "0" || ch > "8") return fail("heightval")
+          flat.push(Number(ch))
         }
       }
       return { ok: true, heights: flat }
@@ -171,8 +178,8 @@ var OmaCourse = (function () {
     if (!named.ok) return named
     var par = 3
     if (o.par !== undefined) {
-      if (!finiteNumber(o.par)) return fail("numbers")
-      par = Math.round(clamp(o.par, 1, 8))
+      if (!wholeNumber(o.par) || o.par < 1 || o.par > 8) return fail("numbers")
+      par = o.par
     }
     var cols = 0
     var rows = 0

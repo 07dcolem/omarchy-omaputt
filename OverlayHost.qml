@@ -31,6 +31,29 @@ Item {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore
+    property bool focusHooked: false
+
+    function hookFocus() {
+      if (focusHooked) return
+      var backing = null
+      try { backing = stage._backingWindow } catch (err) { backing = null }
+      if (!backing) return
+      var sig = null
+      try { sig = backing.activeChanged } catch (err2) { sig = null }
+      if (!sig || !sig.connect) return
+      focusHooked = true
+      sig.connect(function() {
+        var on = false
+        try { on = backing.active === true } catch (err3) { on = false }
+        if (on && game) game.armFocus(false)
+      })
+    }
+
+    onVisibleChanged: {
+      if (visible && game) game.armFocus(false)
+      hookFocus()
+    }
+    Component.onCompleted: hookFocus()
 
     GameView {
       id: game

@@ -104,6 +104,7 @@ Item {
 
   Component.onCompleted: {
     rederive()
-    debounce.restart()
+    // Ask once at startup. Color changes debounce and ask again.
+    pullFile()
   }
 }

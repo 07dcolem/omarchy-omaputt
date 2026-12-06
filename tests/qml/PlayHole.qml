@@ -112,6 +112,12 @@ Window {
         var frames2 = settle()
         if (world.sim.strokes !== 2 || world.sim.phase !== "sunk" || world.overlay !== "hole" || view.overlayName !== "hole")
             return "stop2 strokes " + world.sim.strokes + " phase " + world.sim.phase + " overlay " + world.overlay + " view " + view.overlayName + " frames " + frames2
+        var summary = view.strokes + " strokes, par " + view.par
+        if (view.holeSummary.indexOf(summary) !== 0)
+            return "summary " + view.holeSummary
+        var help = view.helpFor("play", "")
+        if (help.indexOf("P pauses") < 0 || help.indexOf("P or Esc") >= 0)
+            return "help keys"
 
         view.handleKey(key(Qt.Key_N))
         view.pull()

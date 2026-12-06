@@ -81,8 +81,9 @@ omarchy-shell io.github.07dcolem.omaputt close
 | R | Retry the hole. |
 | N | Next hole, from the hole-done card. |
 | T | Terrain view. Arrow keys pan. `+` / `-` zoom. |
-| M | Mute or unmute. |
-| P or Esc | Pause menu. Esc closes the top overlay first, then the surface. |
+| M | Mute or unmute. The HUD shows Muted while sound is off. |
+| P | Pause menu. |
+| Esc | Close the top overlay first, then the surface. |
 | ? or F1 | Key help for the current screen. |
 | F | Cycle panel, window, full screen. |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open the panel, the window, or full screen. |
@@ -91,7 +92,7 @@ omarchy-shell io.github.07dcolem.omaputt close
 
 Tab and Shift+Tab move focus. Arrow keys move within a list. Enter or Space activates the focused control. The focus ring uses the theme palette and stays at least 3:1 against its background.
 
-The course picker, pause menu, scorecard, settings, import list, and editor toolbar all work this way.
+The course picker, pause menu, scorecard, settings, import list, and help list all scroll. Arrow keys keep the focused row on the card. The course list keeps New course, Edit a copy, and Settings pinned under the scrolling courses. The aim mark is visible before you charge. Slope shows as light and dark in the normal view, and as stronger shading plus contour lines in the terrain view. The hole-done card shows strokes, par, and the score word.
 
 ### Settings
 
@@ -106,12 +107,15 @@ The editor is in the window and in full screen. The panel can open a course but 
 | Key | Action |
 | --- | --- |
 | Arrow keys or WASD | Move the tile cursor. Shift moves four tiles. |
-| `[` / `]` | Cycle the tile tool. Tab still moves among the toolbar buttons. |
+| `[` / `]` | Cycle the tile tool. |
+| Tab / Shift+Tab | Move through the name fields, the tools, and the toolbar. |
+| Return | Commit a name and move to the next field. On Save, write the course. |
+| Esc | Leave a text field and return to the map. With no field focused, close the surface. |
 | Space or Enter | Paint the cursor tile. |
 | `+` / `-` or Page Up / Page Down | Raise or lower the cursor tile. |
 | Tee and Cup tools, then Space | Set the tee or the cup at the cursor. |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo. |
-| Toolbar buttons | Add, duplicate, or delete a hole. Resize. Step par. Playtest. Save, import, export. |
+| Toolbar buttons | Add, duplicate, or delete a hole. Resize. Step par. Playtest. Save, import, export. Save writes the status line "Saved". |
 
 Names are typed on a plain key line. Paste is ignored. `/`, tab, and line breaks are rejected. Course names stop at 32 characters, hole names at 42, author names at 32.
 
@@ -123,7 +127,7 @@ Names are typed on a plain key line. Paste is ignored. `/`, tab, and line breaks
 | The Tiling Links | 9 | Rectangular panes, gaps, and rails. Moderate. |
 | Dotfile Dunes | 9 | Sand, dune ridges, and wind that pushes from tee toward cup. Harder. |
 
-Built-in courses are read-only. "Edit a copy" (window or full screen) saves a separate course. Custom courses are capped at 100, each at most 240000 bytes.
+Built-in courses are read-only. "Edit a copy" (window or full screen) saves a separate course. A new course stays in the editor until you press Save. Import does not write that unsaved course. If the editor has unsaved work, import asks first and then adds only the imported course. Custom courses are capped at 100, each at most 240000 bytes.
 
 ### Import format
 
@@ -152,7 +156,7 @@ A course is JSON, schema version 1:
 | Holes | 1 to 18 |
 | Map | Rectangular, 4 to 24 columns, 4 to 32 rows |
 | Tiles | `.` green, `F` fairway, `R` rough, `S` sand, `W` water, `#` wall, space void, `T` tee on green, `C` cup on green |
-| Numbers | Finite. Par is clamped to 1–8. Heights are clamped to -1.5–8. |
+| Numbers | Finite. Par must be a whole number from 1 to 8. Heights must be from -1.5 to 8, or a digit 0–8 in a height string. Out of range is rejected, not clamped. |
 | Names | Course 32, hole 42, author 32. `/`, tab, CR, and LF are rejected. |
 | Other keys | Dropped. `__proto__`, `constructor`, and `prototype` are ignored. |
 

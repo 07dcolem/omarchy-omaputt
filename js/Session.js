@@ -75,6 +75,7 @@ var OmaSession = (function () {
         status: "",
         importError: "",
         confirmDelete: "",
+        pendingImport: null,
         allowEditor: true,
         savePending: false,
         deletedIds: [],
@@ -502,10 +503,13 @@ var OmaSession = (function () {
       else if (w.customs.length < MAX_COURSES) w.customs.push(copy)
       else {
         w.status = "Course list is full."
+        bump(w)
         return
       }
       w.editor.dirty = false
+      w.status = "Saved"
       markSave(w)
+      bump(w)
     }
 
     function enterEditor(w) {
@@ -549,11 +553,13 @@ var OmaSession = (function () {
         windForward: false,
         holes: [Courses.emptyHole(1)]
       }
-      w.customs.push(course)
-      w.course = C.cloneCourse(course)
+      // Stay out of the saved list until the user presses Save.
+      w.course = course
       w.holeIndex = 0
       enterEditor(w)
-      markSave(w)
+      w.editor.dirty = true
+      w.status = ""
+      bump(w)
     }
 
     function editCopy(w, id) {
@@ -900,6 +906,35 @@ var OmaSession = (function () {
       return name
     }
 
+    function unsavedEditor(w) {
+      if (!w || w.screen !== "editor" || !w.course) return false
+      if (w.editor && w.editor.dirty) return true
+      return customIndex(w, w.course.id) < 0
+    }
+
+    function commitImport(w, course) {
+      if (!course) return false
+      if (w.customs.length >= MAX_COURSES) {
+        w.importError = "Course list is full."
+        w.pendingImport = null
+        bump(w)
+        return false
+      }
+      course.id = freshId(w)
+      course.author = course.author || "Player"
+      w.customs.push(course)
+      w.pendingImport = null
+      w.importError = ""
+      w.overlay = ""
+      w.status = "Imported a course."
+      // An open unsaved course stays in the editor and is not written.
+      if (w.screen !== "editor") w.screen = "picker"
+      markSave(w)
+      sfx(w, "tick")
+      bump(w)
+      return true
+    }
+
     function importText(w, text) {
       var parsed = C.parse(text)
       if (!parsed.ok) {
@@ -912,15 +947,30 @@ var OmaSession = (function () {
         bump(w)
         return false
       }
-      parsed.course.id = freshId(w)
-      parsed.course.author = parsed.course.author || "Player"
-      w.customs.push(parsed.course)
-      w.importError = ""
-      w.overlay = ""
-      w.screen = "picker"
-      w.status = "Imported a course."
-      markSave(w)
-      sfx(w, "tick")
+      if (unsavedEditor(w)) {
+        w.pendingImport = parsed.course
+        w.importError = ""
+        w.overlay = "import-ask"
+        bump(w)
+        return true
+      }
+      return commitImport(w, parsed.course)
+    }
+
+    function confirmImport(w) {
+      var course = w.pendingImport
+      w.pendingImport = null
+      if (!course) {
+        w.overlay = "import"
+        bump(w)
+        return false
+      }
+      return commitImport(w, course)
+    }
+
+    function cancelImport(w) {
+      w.pendingImport = null
+      w.overlay = "import"
       bump(w)
       return true
     }
@@ -1107,6 +1157,8 @@ var OmaSession = (function () {
       toggleLauncher: toggleLauncher,
       takeLauncherRequest: takeLauncherRequest,
       importText: importText,
+      confirmImport: confirmImport,
+      cancelImport: cancelImport,
       forgetCustom: forgetCustom,
       remember: remember,
       requestSurface: requestSurface,

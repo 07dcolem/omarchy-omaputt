@@ -52,8 +52,9 @@ Item {
   property int flight: 0
   property int closedFlight: -1
   property int failFlight: -1
-  property var themeDone: null
   property bool themePending: false
+  property bool themeAgain: false
+  property int themeApplied: 0
   property bool soundAvailable: false
   property bool soundArmed: false
   property bool soundGaveUp: false
@@ -236,7 +237,7 @@ Item {
   function syncWindow() {
     var show = surface === "window"
     if (window.visible !== show) window.visible = show
-    if (show) Qt.callLater(function() { windowGame.forceActiveFocus() })
+    if (show) Qt.callLater(function() { window.armGame() })
   }
 
   function showSurface(name) {
@@ -457,17 +458,14 @@ Item {
       return
     }
     if (kind === "theme") {
+      var again = themeAgain
       themePending = false
-      var extra = null
-      if (code === 0 && text && !flightAbort) {
-        try {
-          var doc = JSON.parse(text)
-          if (doc && typeof doc === "object") extra = doc
-        } catch (err4) { extra = null }
-      }
-      var done = themeDone
-      themeDone = null
-      if (done) done(extra)
+      themeAgain = false
+      themeApplied = themeApplied + 1
+      // A failed read keeps the roles already on screen. "{}" is a real answer.
+      if (code === 0 && text && !flightAbort)
+        theme.applyFile(text)
+      if (again) readTheme()
       return
     }
     if (kind === "paste") {
@@ -551,17 +549,32 @@ Item {
     busy = false
     if (kind.indexOf("save") === 0 || kind === "delete-course")
       saveJobs = Math.max(0, saveJobs - 1)
+    // applyJob may start the next flight (a coalesced theme read, a course
+    // file). Leave that flight's kind and buffers alone.
     applyJob(kind, aborted && codeNow === 0 ? 3 : codeNow, text)
-    jobKind = ""
-    jobBody = ""
-    outBuf = ""
+    if (!busy) {
+      jobKind = ""
+      jobBody = ""
+      jobArg = ""
+      jobCourseId = ""
+      outBuf = ""
+      outUnits = 0
+      errBuf = ""
+      errUnits = 0
+    }
     pump()
   }
 
-  function readTheme(done) {
-    themeDone = done
-    if (themePending) return
+  // One theme read at a time. A request that arrives while that read is in
+  // flight is kept and run as soon as it finishes, so themePending cannot
+  // stick and a theme change is never dropped.
+  function readTheme() {
+    if (themePending) {
+      themeAgain = true
+      return
+    }
     themePending = true
+    themeAgain = false
     enqueue({ op: "read-theme", kind: "theme" })
   }
 
@@ -719,9 +732,8 @@ Item {
 
   Theme {
     id: theme
-    onFileNeeded: root.readTheme(function(extra) {
-      theme.applyFile(JSON.stringify(extra || {}))
-    })
+    objectName: "theme"
+    onFileNeeded: root.readTheme()
   }
   FileView {
     id: mmProbe
@@ -782,9 +794,38 @@ Item {
     implicitHeight: 700
     color: root.windowColor
     visible: false
+    property bool focusHooked: false
+
+    function armGame() {
+      if (windowGame) windowGame.armFocus(false)
+    }
+
+    // forceActiveFocus before the Qt window is active does not stick.
+    // Retry when the backing window actually becomes active.
+    function hookFocus() {
+      if (focusHooked) return
+      var backing = null
+      try { backing = window._backingWindow } catch (err) { backing = null }
+      if (!backing) return
+      var sig = null
+      try { sig = backing.activeChanged } catch (err2) { sig = null }
+      if (!sig || !sig.connect) return
+      focusHooked = true
+      sig.connect(function() {
+        var on = false
+        try { on = backing.active === true } catch (err3) { on = false }
+        if (on) window.armGame()
+      })
+    }
+
     onVisibleChanged: {
       if (!visible && root.surface === "window") root.close()
+      if (visible) {
+        hookFocus()
+        armGame()
+      }
     }
+    Component.onCompleted: hookFocus()
 
     GameView {
       id: windowGame
@@ -814,9 +855,6 @@ Item {
   Component.onCompleted: {
     boot()
     armSound()
-    readTheme(function(extra) {
-      theme.applyFile(JSON.stringify(extra || {}))
-    })
   }
   Component.onDestruction: {
     deadline.stop()
