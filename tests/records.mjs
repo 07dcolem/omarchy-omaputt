@@ -15,6 +15,11 @@ function fail(msg) {
   console.error("FAIL " + msg)
 }
 
+if (Rules.strokeLabel(1) !== "1 stroke") fail("singular " + Rules.strokeLabel(1))
+if (Rules.strokeLabel(0) !== "0 strokes") fail("zero " + Rules.strokeLabel(0))
+if (Rules.strokeLabel(2) !== "2 strokes") fail("plural " + Rules.strokeLabel(2))
+if (Rules.strokeLabel(1).indexOf("1 strokes") >= 0) fail("singular pluralized")
+
 function round2(n) {
   return Math.round(n * 100) / 100
 }

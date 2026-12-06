@@ -2,6 +2,7 @@ import QtQuick
 import "js/Palette.js" as PaletteJs
 import "js/Layout.js" as LayoutJs
 import "js/Motion.js" as MotionJs
+import "js/Rules.js" as RulesJs
 
 // One course view for the panel, the window, and full screen.
 // Terrain is a Canvas. The ball, flag, aim line, and HUD are scene items.
@@ -635,7 +636,11 @@ Item {
   }
 
   // Original bird. size is the feet-to-head height in pixels. pose is optional;
-  // a missing pose is the small upright HUD icon.
+  // a missing pose is the small upright HUD icon. Body ink is fixed (near-black,
+  // white belly and face, orange-yellow beak and feet). The rim is the theme
+  // ball color, already held to 3:1 against the green, so a black bird stays
+  // visible on a dark green and on a light one. Stroke width 2 then fill leaves
+  // a 1px outline outside the shape.
   function paintPenguin(ctx, x, y, size, rot, pal, pose) {
     if (!ctx || !pal) return
     var H = size > 3 ? size : 8
@@ -657,30 +662,15 @@ Item {
     if (squash > 1.35) squash = 1.35
     if (flap > 1) flap = 1
     if (flap < -1) flap = -1
-    function chan(hex, i) {
-      var h = String(hex || "")
-      if (h.charAt(0) === "#") h = h.substring(1)
-      if (h.length < 6) return 128
-      var n = parseInt(h.substring(i, i + 2), 16)
-      return n === n ? n : 128
-    }
-    function lum(hex) {
-      return chan(hex, 0) * 3 + chan(hex, 2) * 6 + chan(hex, 4)
-    }
-    var bodyInk = pal.cup || pal.text || "#243040"
-    var bellyInk = pal.ball || "#f7f4ef"
-    if (lum(bellyInk) < lum(bodyInk)) {
-      var swapInk = bodyInk
-      bodyInk = bellyInk
-      bellyInk = swapInk
-    }
-    if (lum(bellyInk) < lum(bodyInk) + 30) {
-      if (pal.aimHalo && lum(pal.aimHalo) > lum(bellyInk)) bellyInk = pal.aimHalo
-      else if (pal.text && lum(pal.text) > lum(bellyInk)) bellyInk = pal.text
-    }
-    var beakInk = pal.flag || pal.accent || bellyInk
-    var pupilInk = pal.ballRing || bodyInk
-    var rim = Math.max(1, H * 0.04)
+    var bodyInk = "#161616"
+    var bellyInk = "#f7f7f7"
+    var faceInk = "#ffffff"
+    var beakInk = "#f0a020"
+    var footInk = "#e8921c"
+    var eyeInk = "#ffffff"
+    var pupilInk = "#111111"
+    var rimInk = pal.ball || pal.aim || pal.text || "#f7f4ef"
+    if (!rimInk || rimInk === "transparent") rimInk = "#f7f4ef"
     function egg(cx, cy, rx, ry) {
       ctx.beginPath()
       ctx.save()
@@ -688,6 +678,18 @@ Item {
       ctx.scale(rx > 0.4 ? rx : 0.4, ry > 0.4 ? ry : 0.4)
       ctx.arc(0, 0, 1, 0, Math.PI * 2)
       ctx.restore()
+    }
+    function fillOnly(color) {
+      ctx.fillStyle = color
+      ctx.fill()
+    }
+    function fillRim(color) {
+      ctx.lineJoin = "round"
+      ctx.lineCap = "round"
+      ctx.lineWidth = 2
+      ctx.strokeStyle = rimInk
+      ctx.stroke()
+      ctx.fillStyle = color
       ctx.fill()
     }
     function wing(sign, spread) {
@@ -700,64 +702,59 @@ Item {
       ctx.lineTo(baseX + Math.cos(ang) * reach, baseY + Math.sin(ang) * reach)
       ctx.lineTo(baseX - 0.07 * H, baseY + sign * 0.06 * H)
       ctx.closePath()
-      ctx.fill()
+      fillRim(bodyInk)
+    }
+    function foot(x1, y1, x2, y2, x3, y3) {
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      ctx.lineTo(x3, y3)
+      ctx.closePath()
+      fillRim(footInk)
+    }
+    function beak(x1, y1, x2, y2, x3, y3) {
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      ctx.lineTo(x3, y3)
+      ctx.closePath()
+      fillRim(beakInk)
     }
     ctx.save()
     ctx.translate(x, y)
     ctx.rotate(rot || 0)
     ctx.scale(facing, squash)
     if (action === "slide" && !compact) {
-      ctx.fillStyle = bodyInk
       ctx.beginPath()
       ctx.moveTo(-0.02 * H, -0.08 * H)
       ctx.lineTo(0.1 * H, -0.46 * H)
       ctx.lineTo(0.18 * H, -0.08 * H)
       ctx.closePath()
-      ctx.fill()
+      fillRim(bodyInk)
       ctx.beginPath()
       ctx.moveTo(-0.02 * H, 0.08 * H)
       ctx.lineTo(0.1 * H, 0.46 * H)
       ctx.lineTo(0.18 * H, 0.08 * H)
       ctx.closePath()
-      ctx.fill()
-      ctx.fillStyle = beakInk
-      ctx.beginPath()
-      ctx.moveTo(-0.28 * H, -0.05 * H)
-      ctx.lineTo(-0.28 * H, 0.03 * H)
-      ctx.lineTo(-0.5 * H, -0.01 * H)
-      ctx.closePath()
-      ctx.fill()
-      ctx.beginPath()
-      ctx.moveTo(-0.26 * H, 0.05 * H)
-      ctx.lineTo(-0.26 * H, 0.13 * H)
-      ctx.lineTo(-0.48 * H, 0.11 * H)
-      ctx.closePath()
-      ctx.fill()
-      ctx.fillStyle = bellyInk
-      egg(-0.02 * H, 0.03 * H, 0.3 * H + rim, 0.18 * H + rim)
-      ctx.fillStyle = bodyInk
-      egg(-0.02 * H, 0.03 * H, 0.28 * H, 0.16 * H)
-      ctx.fillStyle = bellyInk
-      egg(0.03 * H, 0.06 * H, 0.16 * H, 0.09 * H)
-      ctx.fillStyle = bellyInk
-      egg(0.26 * H, -0.01 * H, 0.145 * H + rim * 0.6, 0.13 * H + rim * 0.6)
-      ctx.fillStyle = bodyInk
+      fillRim(bodyInk)
+      foot(-0.28 * H, -0.05 * H, -0.28 * H, 0.03 * H, -0.5 * H, -0.01 * H)
+      foot(-0.26 * H, 0.05 * H, -0.26 * H, 0.13 * H, -0.48 * H, 0.11 * H)
+      egg(-0.02 * H, 0.03 * H, 0.32 * H, 0.18 * H)
+      fillRim(bodyInk)
+      egg(0.03 * H, 0.06 * H, 0.18 * H, 0.1 * H)
+      fillOnly(bellyInk)
       egg(0.26 * H, -0.01 * H, 0.13 * H, 0.12 * H)
-      ctx.fillStyle = bellyInk
-      egg(0.3 * H, -0.045 * H, 0.04 * H, 0.04 * H)
-      ctx.fillStyle = pupilInk
-      egg(0.318 * H, -0.045 * H, 0.018 * H, 0.018 * H)
-      ctx.fillStyle = beakInk
-      ctx.beginPath()
-      ctx.moveTo(0.36 * H, -0.03 * H)
-      ctx.lineTo(0.5 * H, 0.01 * H)
-      ctx.lineTo(0.36 * H, 0.06 * H)
-      ctx.closePath()
-      ctx.fill()
+      fillRim(bodyInk)
+      egg(0.3 * H, -0.02 * H, 0.07 * H, 0.055 * H)
+      fillOnly(faceInk)
+      egg(0.31 * H, -0.03 * H, 0.035 * H, 0.035 * H)
+      fillOnly(eyeInk)
+      egg(0.322 * H, -0.03 * H, 0.016 * H, 0.016 * H)
+      fillOnly(pupilInk)
+      beak(0.36 * H, -0.03 * H, 0.5 * H, 0.01 * H, 0.36 * H, 0.06 * H)
       ctx.restore()
       return
     }
-    ctx.fillStyle = bodyInk
     if (action === "wave") {
       wing(-1, 1.2 + 0.4 * flap)
       wing(1, 0.16)
@@ -772,56 +769,41 @@ Item {
       wing(-1, 0.16)
       wing(1, 0.16)
     }
-    ctx.fillStyle = beakInk
+    foot(-0.14 * H, 0.3 * H, -0.03 * H, 0.3 * H, -0.16 * H, 0.5 * H)
+    foot(0.04 * H, 0.31 * H, 0.15 * H, 0.3 * H, 0.18 * H, 0.5 * H)
+    var cx = 0.01 * H
     ctx.beginPath()
-    ctx.moveTo(-0.14 * H, 0.3 * H)
-    ctx.lineTo(-0.03 * H, 0.3 * H)
-    ctx.lineTo(-0.16 * H, 0.5 * H)
+    ctx.moveTo(cx, 0.38 * H)
+    ctx.bezierCurveTo(cx - 0.40 * H, 0.34 * H, cx - 0.36 * H, 0.02 * H, cx - 0.18 * H, -0.14 * H)
+    ctx.bezierCurveTo(cx - 0.22 * H, -0.30 * H, cx - 0.16 * H, -0.44 * H, cx, -0.50 * H)
+    ctx.bezierCurveTo(cx + 0.16 * H, -0.44 * H, cx + 0.22 * H, -0.30 * H, cx + 0.18 * H, -0.14 * H)
+    ctx.bezierCurveTo(cx + 0.36 * H, 0.02 * H, cx + 0.40 * H, 0.34 * H, cx, 0.38 * H)
     ctx.closePath()
-    ctx.fill()
-    ctx.beginPath()
-    ctx.moveTo(0.04 * H, 0.31 * H)
-    ctx.lineTo(0.15 * H, 0.3 * H)
-    ctx.lineTo(0.18 * H, 0.5 * H)
-    ctx.closePath()
-    ctx.fill()
-    ctx.fillStyle = bellyInk
-    egg(0, 0.06 * H, 0.25 * H + rim, 0.31 * H + rim)
-    ctx.fillStyle = bodyInk
-    egg(0, 0.06 * H, 0.23 * H, 0.29 * H)
-    ctx.fillStyle = bellyInk
-    egg(0.02 * H, 0.11 * H, 0.13 * H, 0.17 * H)
-    ctx.fillStyle = bellyInk
-    egg(0.02 * H, -0.3 * H, 0.16 * H + rim * 0.65, 0.16 * H + rim * 0.65)
-    ctx.fillStyle = bodyInk
-    egg(0.02 * H, -0.3 * H, 0.15 * H, 0.15 * H)
+    fillRim(bodyInk)
+    egg(0.03 * H, 0.12 * H, 0.20 * H, 0.16 * H)
+    fillOnly(bellyInk)
+    egg(0.05 * H, -0.30 * H, 0.09 * H, 0.075 * H)
+    fillOnly(faceInk)
     var eyeR = (compact ? 0.058 : 0.044) * H
-    ctx.fillStyle = bellyInk
     egg(0.075 * H, -0.32 * H, eyeR, eyeR)
-    ctx.fillStyle = pupilInk
+    fillOnly(eyeInk)
     egg(0.092 * H, -0.316 * H, eyeR * 0.46, eyeR * 0.46)
-    ctx.fillStyle = beakInk
-    ctx.beginPath()
-    ctx.moveTo(0.13 * H, -0.3 * H)
-    ctx.lineTo(compact ? 0.28 * H : 0.31 * H, -0.25 * H)
-    ctx.lineTo(0.12 * H, -0.2 * H)
-    ctx.closePath()
-    ctx.fill()
+    fillOnly(pupilInk)
+    beak(0.12 * H, -0.30 * H, compact ? 0.28 * H : 0.31 * H, -0.25 * H, 0.11 * H, -0.20 * H)
     if (!compact) {
-      ctx.fillStyle = beakInk
-      egg(0.015 * H, -0.2 * H, 0.03 * H, 0.02 * H)
+      egg(0.015 * H, -0.18 * H, 0.028 * H, 0.018 * H)
+      fillOnly(beakInk)
       if (action === "look") {
         ctx.strokeStyle = pupilInk
         ctx.lineWidth = Math.max(1, H * 0.035)
         ctx.lineCap = "round"
         ctx.beginPath()
-        ctx.moveTo(0.03 * H, -0.39 * H)
-        ctx.lineTo(0.13 * H, -0.41 * H)
+        ctx.moveTo(0.03 * H, -0.42 * H)
+        ctx.lineTo(0.13 * H, -0.44 * H)
         ctx.stroke()
       }
     }
     if (umbrella && !compact && (action === "umbrella" || action === "fall" || action === "flap")) {
-      ctx.fillStyle = beakInk
       ctx.beginPath()
       ctx.moveTo(-0.3 * H, -0.62 * H)
       ctx.lineTo(-0.12 * H, -0.76 * H)
@@ -829,7 +811,7 @@ Item {
       ctx.lineTo(0.3 * H, -0.62 * H)
       ctx.lineTo(0, -0.5 * H)
       ctx.closePath()
-      ctx.fill()
+      fillRim(beakInk)
       ctx.strokeStyle = pupilInk
       ctx.lineWidth = Math.max(1, H * 0.04)
       ctx.lineCap = "round"
@@ -1535,7 +1517,7 @@ Item {
       }
       ornamentMill = hole.ornament === "mill"
     }
-    holeSummary = strokes + " strokes, par " + par + (holeWord ? ", " + holeWord : "")
+    holeSummary = RulesJs.OmaRules.strokeLabel(strokes) + ", par " + par + (holeWord ? ", " + holeWord : "")
     if (world.sim && world.sim.ball) {
       ballX = world.sim.ball.x
       ballY = world.sim.ball.y
@@ -2969,6 +2951,36 @@ Item {
       border.color: root.tone("panelEdge")
       clip: true
 
+      Item {
+        id: cheerLayer
+        objectName: "cheerLayer"
+        // Hole-done confetti stays in the banner. clip keeps the bits out of
+        // the button rows. This item is declared before menuList and pinCol,
+        // so those buttons and their labels paint above it.
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 14
+        height: headerCol.height
+        clip: true
+        enabled: false
+        z: 0
+        Repeater {
+          model: (root.reduceMotion || root.menuClosing) ? [] : root.cheerBits
+          delegate: Rectangle {
+            required property var modelData
+            enabled: false
+            x: modelData.x * cheerLayer.width - width * 0.5
+            y: modelData.y * cheerLayer.height - height * 0.5
+            width: 7
+            height: 7
+            radius: 1
+            color: modelData.ink === 1 ? root.tone("flag") : (modelData.ink === 2 ? root.tone("aim") : root.tone("accent"))
+            opacity: Math.max(0, Math.min(1, modelData.life))
+          }
+        }
+      }
+
       Column {
         id: headerCol
         anchors.left: parent.left
@@ -3240,6 +3252,7 @@ Item {
 
       Column {
         id: pinCol
+        objectName: "pinCol"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.leftMargin: 14
@@ -3269,20 +3282,6 @@ Item {
             onMoveRequested: function(dir) { root.focusMenuStep(dir) }
             onActivated: if (!root.menuClosing) root.act(modelData.id)
           }
-        }
-      }
-
-      Repeater {
-        model: (root.reduceMotion || root.menuClosing) ? [] : root.cheerBits
-        delegate: Rectangle {
-          required property var modelData
-          x: modelData.x * menuCard.width
-          y: modelData.y * menuCard.height
-          width: 7
-          height: 7
-          radius: 1
-          color: modelData.ink === 1 ? root.tone("flag") : (modelData.ink === 2 ? root.tone("aim") : root.tone("accent"))
-          opacity: Math.max(0, Math.min(1, modelData.life))
         }
       }
     }

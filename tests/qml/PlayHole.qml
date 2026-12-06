@@ -112,9 +112,13 @@ Window {
         var frames2 = settle()
         if (world.sim.strokes !== 2 || world.sim.phase !== "sunk" || world.overlay !== "hole" || view.overlayName !== "hole")
             return "stop2 strokes " + world.sim.strokes + " phase " + world.sim.phase + " overlay " + world.overlay + " view " + view.overlayName + " frames " + frames2
-        var summary = view.strokes + " strokes, par " + view.par
+        var summary = RulesJs.OmaRules.strokeLabel(view.strokes) + ", par " + view.par
+        if (summary !== "2 strokes, par " + view.par)
+            return "label " + summary
         if (view.holeSummary.indexOf(summary) !== 0)
             return "summary " + view.holeSummary
+        if (view.holeSummary.indexOf("1 strokes") >= 0)
+            return "plural summary " + view.holeSummary
         var help = view.helpFor("play", "")
         if (help.indexOf("P pauses") < 0 || help.indexOf("P or Esc") >= 0)
             return "help keys"
@@ -125,7 +129,90 @@ Window {
             return "next hole " + world.holeIndex + " strokes " + world.sim.strokes + " phase " + world.sim.phase + " overlay " + world.overlay
         if (view.holeNumber !== 2 || view.strokes !== 0 || view.phaseName !== "aim" || view.holeName !== "Sidehill")
             return "next view hole " + view.holeNumber + " strokes " + view.strokes + " phase " + view.phaseName + " name " + view.holeName
+
+        // Ace on the next hole: singular wording, and confetti stays behind the buttons.
+        world.sim.phase = "sunk"
+        world.sim.strokes = 1
+        world.sinkT = 0
+        world.holeShown = false
+        world.overlay = ""
+        world.cheer = null
+        world.cheerBits = []
+        world.holeWord = ""
+        world.particles = []
+        var aceGuard = 0
+        while (world.overlay !== "hole" && aceGuard < 40) {
+            view.pull()
+            aceGuard++
+        }
+        if (world.overlay !== "hole")
+            return "ace overlay " + world.overlay + " frames " + aceGuard
+        if (view.holeSummary.indexOf("1 stroke, par " + view.par) !== 0)
+            return "ace summary " + view.holeSummary
+        if (view.holeSummary.indexOf("1 strokes") >= 0)
+            return "ace plural " + view.holeSummary
+        if (!view.cheerBits || view.cheerBits.length < 1)
+            return "ace bits"
+        var card = root.findName(view, "menuCard", 0)
+        var cheerAt = root.childIndex(card, "cheerLayer")
+        var listAt = root.childIndex(card, "menuList")
+        var pinAt = root.childIndex(card, "pinCol")
+        if (cheerAt < 0 || listAt < 0 || pinAt < 0 || cheerAt > listAt || cheerAt > pinAt)
+            return "cheer stack " + cheerAt + " " + listAt + " " + pinAt
+        var layer = root.findName(view, "cheerLayer", 0)
+        if (!layer || layer.clip !== true || layer.enabled !== false)
+            return "cheer clip"
+        var bit = root.findBit(layer, 0)
+        if (!bit)
+            return "cheer bit missing"
+        if (bit.enabled !== false)
+            return "cheer bit enabled"
+        view.focusFirst()
+        var held = view.controlFocused()
+        if (!held || held.menuId !== "next") {
+            var rows = view.menuScroll || []
+            if (!rows.length || rows[0].id !== "next" || (held && held.menuId && held.menuId !== "next"))
+                return "hole focus " + (held ? held.menuId : "none")
+        }
         return ""
+    }
+
+    function findName(node, name, depth) {
+        if (!node || depth > 8)
+            return null
+        if (node.objectName === name)
+            return node
+        var kids = node.children || []
+        for (var i = 0; i < kids.length; i++) {
+            var hit = findName(kids[i], name, depth + 1)
+            if (hit)
+                return hit
+        }
+        return null
+    }
+
+    function childIndex(node, name) {
+        var kids = node ? (node.children || []) : []
+        for (var i = 0; i < kids.length; i++) {
+            if (kids[i] && kids[i].objectName === name)
+                return i
+        }
+        return -1
+    }
+
+    function findBit(node, depth) {
+        if (!node || depth > 8)
+            return null
+        var kids = node.children || []
+        for (var i = 0; i < kids.length; i++) {
+            var child = kids[i]
+            if (child && child.width === 7 && child.height === 7)
+                return child
+            var hit = findBit(child, depth + 1)
+            if (hit)
+                return hit
+        }
+        return null
     }
 
     function adopt(comp) {

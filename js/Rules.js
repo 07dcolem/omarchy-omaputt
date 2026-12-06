@@ -33,6 +33,13 @@ var OmaRules = (function () {
     return d > 0 ? "+" + d : String(d)
   }
 
+  // "1 stroke" only. Zero and every other count stay plural.
+  function strokeLabel(n) {
+    var count = typeof n === "number" ? n : 0
+    if (count === 1) return "1 stroke"
+    return count + " strokes"
+  }
+
   function lieName(surface) {
     if (surface === "green") return "Green"
     if (surface === "fairway") return "Fairway"
@@ -48,6 +55,7 @@ var OmaRules = (function () {
     windText: windText,
     scoreWord: scoreWord,
     relLabel: relLabel,
+    strokeLabel: strokeLabel,
     lieName: lieName
   }
 })()

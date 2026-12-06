@@ -27,3 +27,4 @@
 - Records, from the course list, the pause menu, and settings, shows each course's best total and each hole's best. `scores.json` is schema version 2. A version 1 file still loads and is saved as version 2.
 - Copy course, in the window and full screen, copies the course JSON to the clipboard. Practice plays one hole again in clear weather, labeled in the HUD, and does not record a score or a best. Esc leaves practice.
 - A hole in one, an eagle or better, and a new best round show a short banner. Confetti and a sound play unless reduced motion or mute says otherwise. The hole card stays usable. Practice can celebrate a hole, and it does not claim a personal best.
+- The hole card says "1 stroke" for one putt and "strokes" otherwise. Celebration bits stay in the banner, behind the buttons. Penguins are black and white with an orange beak and feet, outlined so they stay visible on the green.
