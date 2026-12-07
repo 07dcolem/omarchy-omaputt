@@ -1,4 +1,5 @@
 """State helper: atomic writes, symlink refusal, digest keep, inbox cap, paste timeout."""
+import errno
 import hashlib
 import importlib.util
 import io
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -45,6 +47,38 @@ def invoke(argv, root, stdin=b""):
 
 def mode_of(path):
     return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def _plant_over(dirfd, name, data, real_rename):
+    """Replace `name` with a new regular file. Uses the saved rename, not a patch."""
+    tmp = ".plant-" + os.urandom(4).hex()
+    fd = os.open(
+        tmp,
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+        dir_fd=dirfd,
+    )
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, 0o600)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    real_rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+
+
+def _on_take(real_rename, src_name, nth, action):
+    """Before the nth rename of src_name onto a `.take-*` name, call action(dirfd, src)."""
+    fired = {"n": 0}
+
+    def wrapped(src, dst, *args, **kwargs):
+        if src == src_name and isinstance(dst, str) and dst.startswith(".take-"):
+            fired["n"] += 1
+            if fired["n"] == nth:
+                action(kwargs.get("src_dir_fd"), src)
+        return real_rename(src, dst, *args, **kwargs)
+
+    return wrapped, fired
 
 
 class StateTests(unittest.TestCase):
@@ -107,14 +141,258 @@ class StateTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"ORIGINAL")
         payload = b'{"version":1,"muted":false}'
         rc, out, err = invoke(["state.py", "write", "settings"], self.home, payload)
+        self.assertEqual(rc, 0, err)
         self.assertEqual(target.read_bytes(), b"ORIGINAL")
-        self.assertNotEqual(target.read_bytes(), payload)
-        if rc == 0:
-            self.assertFalse(settings.is_symlink())
-            self.assertEqual(settings.read_bytes(), payload)
-        else:
+        self.assertFalse(settings.is_symlink())
+        self.assertEqual(settings.read_bytes(), payload)
+        self.assertEqual(mode_of(settings), 0o600)
+
+    def _small_payload(self, which, n):
+        if which == "scores":
+            return ('{"version":1,"best":{},"n":%d}' % n).encode()
+        return ('{"version":1,"n":%d}' % n).encode()
+
+    def test_small_save_reader_never_sees_a_gap(self):
+        allowed = {}
+        for which in ("settings", "scores", "index"):
+            payload = self._small_payload(which, 0)
+            rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+            self.assertEqual(rc, 0, err)
+            allowed[STATE.SMALL_NAME[which]] = {payload}
+        misses = []
+        reads = {"n": 0}
+        overlap = {"n": 0}
+        writing = {"on": False}
+        stop = threading.Event()
+        gate = threading.Lock()
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    dfd = os.open(
+                        self.leaf,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    )
+                    try:
+                        for entry in os.listdir(dfd):
+                            if entry.startswith(".take-"):
+                                misses.append(entry)
+                                return
+                        with gate:
+                            names = list(allowed)
+                        for name in names:
+                            if writing["on"]:
+                                overlap["n"] += 1
+                            # op_read_small uses read_file and treats None as missing.
+                            # A PermissionError is a strict check on an inode unlinked
+                            # after open, which is not a gap in the directory.
+                            try:
+                                reported = STATE.read_file(
+                                    dfd, name, STATE.MAX_SMALL, strict_mode=True
+                                )
+                            except PermissionError:
+                                reported = None
+                                try:
+                                    os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                                except FileNotFoundError:
+                                    misses.append("missing:" + name)
+                                    return
+                            else:
+                                if reported is None:
+                                    misses.append("missing:" + name)
+                                    return
+                            try:
+                                fd = os.open(
+                                    name,
+                                    os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                    dir_fd=dfd,
+                                )
+                            except FileNotFoundError:
+                                misses.append("missing:" + name)
+                                return
+                            try:
+                                blob = os.read(fd, STATE.MAX_SMALL + 1)
+                            finally:
+                                os.close(fd)
+                            if writing["on"]:
+                                overlap["n"] += 1
+                            with gate:
+                                ok = blob in allowed[name]
+                                if reported is not None:
+                                    ok = ok and reported in allowed[name]
+                            if not ok:
+                                misses.append(("torn", name, blob, reported))
+                                return
+                    finally:
+                        os.close(dfd)
+                    reads["n"] += 1
+            except BaseException as exc:
+                misses.append(repr(exc))
+
+        worker = threading.Thread(target=reader)
+        worker.start()
+        try:
+            deadline = time.time() + 2
+            while reads["n"] == 0 and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertGreater(reads["n"], 0)
+            for n in range(1, 31):
+                for which in ("settings", "scores", "index"):
+                    payload = self._small_payload(which, n)
+                    with gate:
+                        allowed[STATE.SMALL_NAME[which]].add(payload)
+                    writing["on"] = True
+                    try:
+                        rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+                    finally:
+                        writing["on"] = False
+                    self.assertEqual(rc, 0, err)
+                doc = {"courses": {}, "exports": {}, "n": n, "version": 1}
+                blob = json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()
+                with gate:
+                    allowed["index.json"].add(blob)
+                writing["on"] = True
+                dfd = os.open(
+                    self.leaf,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                )
+                try:
+                    STATE._write_index(dfd, doc)
+                finally:
+                    os.close(dfd)
+                    writing["on"] = False
+        finally:
+            stop.set()
+            worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(misses, [])
+        self.assertGreater(overlap["n"], 0)
+        hidden = [
+            p.name
+            for p in self.leaf.iterdir()
+            if p.name.startswith(".tmp.") or p.name.startswith(".take-")
+        ]
+        self.assertEqual(hidden, [])
+        self.assertEqual((self.leaf / "settings.json").read_bytes(), self._small_payload("settings", 30))
+        self.assertEqual((self.leaf / "scores.json").read_bytes(), self._small_payload("scores", 30))
+
+    def test_small_save_rename_failure_keeps_the_old_file(self):
+        originals = {
+            "settings": b'{"version":1,"muted":true}',
+            "scores": b'{"version":1,"best":{}}',
+            "index": b'{"version":1,"courses":{},"exports":{}}',
+        }
+        inodes = {}
+        for which, payload in originals.items():
+            rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+            self.assertEqual(rc, 0, err)
+            inodes[which] = (self.leaf / STATE.SMALL_NAME[which]).stat().st_ino
+        real = os.rename
+
+        def fail_live(src, dst, *args, **kwargs):
+            if (
+                isinstance(src, str)
+                and src.startswith(".tmp.")
+                and dst in STATE.SMALL_NAME.values()
+            ):
+                raise OSError(errno.EIO, "simulated")
+            return real(src, dst, *args, **kwargs)
+
+        os.rename = fail_live
+        try:
+            updates = {
+                "settings": b'{"version":1,"muted":false}',
+                "scores": b'{"version":2,"best":{}}',
+                "index": b'{"version":1,"replaced":true}',
+            }
+            for which, payload in updates.items():
+                rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+                self.assertEqual(rc, 3, err)
+                self.assertIn("REFUSED", err)
+                self.assertEqual(out, b"")
+            dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                with self.assertRaises(OSError) as caught:
+                    STATE._write_index(dfd, {"version": 1, "courses": {}, "exports": {"k": "1"}})
+            finally:
+                os.close(dfd)
+            self.assertEqual(caught.exception.errno, errno.EIO)
+        finally:
+            os.rename = real
+        for which, payload in originals.items():
+            path = self.leaf / STATE.SMALL_NAME[which]
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(path.stat().st_ino, inodes[which])
+        hidden = [
+            p.name
+            for p in self.leaf.iterdir()
+            if p.name.startswith(".tmp.") or p.name.startswith(".take-")
+        ]
+        self.assertEqual(hidden, [])
+
+    def test_symlink_at_small_name_is_replaced_not_followed(self):
+        self.leaf.mkdir(mode=0o700)
+        cases = (
+            ("settings", b'{"version":1,"muted":false}'),
+            ("scores", b'{"version":1,"best":{}}'),
+            ("index", b'{"version":1,"courses":{},"exports":{}}'),
+        )
+        for which, payload in cases:
+            name = STATE.SMALL_NAME[which]
+            target = self.home / ("outside-" + name)
+            target.write_bytes(b"ORIGINAL")
+            target_ino = target.stat().st_ino
+            link = self.leaf / name
+            link.symlink_to(target)
+            rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(target.read_bytes(), b"ORIGINAL")
+            self.assertEqual(target.stat().st_ino, target_ino)
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(link.read_bytes(), payload)
+            self.assertEqual(mode_of(link), 0o600)
+        hidden = [
+            p.name
+            for p in self.leaf.iterdir()
+            if p.name.startswith(".tmp.") or p.name.startswith(".take-")
+        ]
+        self.assertEqual(hidden, [])
+
+    def test_directory_at_small_name_is_left(self):
+        self.leaf.mkdir(mode=0o700)
+        cases = (
+            ("settings", b'{"version":1,"muted":true}'),
+            ("scores", b'{"version":1,"best":{}}'),
+            ("index", b'{"version":1}'),
+        )
+        for which, payload in cases:
+            name = STATE.SMALL_NAME[which]
+            folder = self.leaf / name
+            folder.mkdir()
+            marker = folder / "kept"
+            marker.write_bytes(b"stay")
+            ino = folder.stat().st_ino
+            dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                with self.assertRaises(OSError) as caught:
+                    STATE.publish_replace(dfd, name, payload)
+            finally:
+                os.close(dfd)
+            self.assertEqual(caught.exception.errno, errno.EISDIR)
+            rc, out, err = invoke(["state.py", "write", which], self.home, payload)
+            self.assertEqual(rc, 3, err)
             self.assertIn("REFUSED", err)
-            self.assertTrue(settings.is_symlink())
+            self.assertEqual(out, b"")
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(folder.stat().st_ino, ino)
+            self.assertEqual(marker.read_bytes(), b"stay")
+            self.assertEqual(list(folder.iterdir()), [marker])
+        hidden = [
+            p.name
+            for p in self.leaf.iterdir()
+            if p.name.startswith(".tmp.") or p.name.startswith(".take-")
+        ]
+        self.assertEqual(hidden, [])
 
     def test_symlinked_directory_component_refused(self):
         real = self.home / "real-omarchy"
@@ -454,6 +732,278 @@ class StateTests(unittest.TestCase):
         index_path = self.leaf / "index.json"
         if index_path.exists():
             self.assertNotIn(CID, json.loads(index_path.read_text()).get("courses", {}))
+
+    def _fail_index_on_second_take(self, action):
+        """Fail the index write. `action` runs after the digest was recorded and before the restore take."""
+        original = b'{"version":1,"name":"one"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        real_rename = STATE.os.rename
+        wrapped, fired = _on_take(real_rename, CID + ".json", 2, action)
+
+        def fail_index(dirfd, index):
+            raise OSError("injected index failure")
+
+        old_index = STATE._write_index
+        STATE._write_index = fail_index
+        STATE.os.rename = wrapped
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"two"}')
+        finally:
+            STATE.os.rename = real_rename
+            STATE._write_index = old_index
+        self.assertEqual(fired["n"], 2, "restore take did not run")
+        return original, rc, err
+
+    def test_restore_keeps_replacement_planted_before_take(self):
+        concurrent = b'{"version":1,"name":"sync"}'
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, concurrent, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        original, rc, err = self._fail_index_on_second_take(action)
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn(conflicts[0], err)
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+        self.assertEqual(os.stat(stored).st_nlink, 1)
+
+    def test_restore_keeps_inplace_edit_before_take(self):
+        concurrent = b'{"version":1,"name":"editor"}'
+        seen = {}
+
+        def action(dirfd, src):
+            fd = os.open(src, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
+            try:
+                st = os.fstat(fd)
+                seen["dev"] = st.st_dev
+                seen["ino"] = st.st_ino
+                os.write(fd, concurrent)
+                os.fchmod(fd, 0o600)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+        original, rc, err = self._fail_index_on_second_take(action)
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+
+    def test_restore_keeps_file_planted_between_take_and_link(self):
+        original = b'{"version":1,"name":"one"}'
+        published = b'{"version":1,"name":"two"}'
+        concurrent = b'{"version":1,"name":"gap"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        real_rename = STATE.os.rename
+        real_link = STATE.os.link
+        seen = {}
+        planted = {"done": False}
+
+        def wrapped_link(src, dst, *args, **kwargs):
+            if (
+                isinstance(src, str)
+                and src.startswith(".hold-")
+                and dst == CID + ".json"
+                and not planted["done"]
+            ):
+                planted["done"] = True
+                dirfd = kwargs.get("dst_dir_fd")
+                _plant_over(dirfd, dst, concurrent, real_rename)
+                st = os.stat(dst, dir_fd=dirfd, follow_symlinks=False)
+                seen["dev"] = st.st_dev
+                seen["ino"] = st.st_ino
+            return real_link(src, dst, *args, **kwargs)
+
+        def fail_index(dirfd, index):
+            raise OSError("injected index failure")
+
+        old_index = STATE._write_index
+        STATE._write_index = fail_index
+        STATE.os.link = wrapped_link
+        try:
+            rc, out, err = self._write_course(published)
+        finally:
+            STATE.os.link = real_link
+            STATE._write_index = old_index
+        stored = self._course_path()
+        self.assertTrue(planted["done"])
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 2)
+        folder = self.leaf / "courses"
+        bodies = {(folder / name).read_bytes() for name in conflicts}
+        self.assertEqual(bodies, {original, published})
+        named = [name for name in conflicts if name in err]
+        self.assertEqual(len(named), 1)
+        self.assertEqual((folder / named[0]).read_bytes(), original)
+        self.assertFalse((folder / (".hold-" + CID)).exists())
+        self.assertEqual(os.stat(stored).st_nlink, 1)
+
+    def _alarm_write(self, action):
+        def _alarm(signum, frame):
+            raise TimeoutError("restore hung")
+
+        previous = signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(2)
+        try:
+            return self._fail_index_on_second_take(action)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_restore_fifo_does_not_block(self):
+        def action(dirfd, src):
+            os.unlink(src, dir_fd=dirfd)
+            os.mkfifo(src, 0o600, dir_fd=dirfd)
+
+        original, rc, err = self._alarm_write(action)
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        self.assertTrue(stat.S_ISFIFO(os.lstat(stored).st_mode))
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+
+    def test_restore_symlink_is_not_followed(self):
+        fifo = self.home / "block-fifo"
+        os.mkfifo(fifo)
+
+        def action(dirfd, src):
+            os.unlink(src, dir_fd=dirfd)
+            os.symlink(str(fifo), src, dir_fd=dirfd)
+
+        original, rc, err = self._alarm_write(action)
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        self.assertTrue(stored.is_symlink())
+        self.assertEqual(os.readlink(stored), str(fifo))
+        self.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode))
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+
+    def test_stale_hidden_names_are_not_courses(self):
+        original = b'{"version":1,"name":"one"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        folder = self.leaf / "courses"
+        take_name = ".take-" + "ab" * 8
+        conflict_name = ".conflict-" + CID + "-" + "cd" * 8
+        for name, body in ((take_name, b"stale-take"), (conflict_name, b"stale-conflict")):
+            fd = os.open(
+                folder / name,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+            )
+            try:
+                os.write(fd, body)
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
+        nxt = b'{"version":1,"name":"two"}'
+        rc, out, err = self._write_course(nxt)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self._course_path().read_bytes(), nxt)
+        listed = [row["name"] for row in self._listed_courses()]
+        self.assertNotIn(take_name, listed)
+        self.assertNotIn(conflict_name, listed)
+        self.assertTrue(all(not name.startswith(".") for name in listed))
+        index = json.loads((self.leaf / "index.json").read_text())
+        dumped = json.dumps(index)
+        self.assertNotIn(".take-", dumped)
+        self.assertNotIn(".conflict-", dumped)
+        self.assertEqual((folder / take_name).read_bytes(), b"stale-take")
+        self.assertEqual((folder / conflict_name).read_bytes(), b"stale-conflict")
+
+    def test_delete_keeps_swap_during_take(self):
+        body = b'{"version":1,"name":"keep"}'
+        rc, out, err = self._write_course(body)
+        self.assertEqual(rc, 0, err)
+        stored = self._course_path()
+        index_digest = hashlib.sha256(body).hexdigest()
+        concurrent = b'{"version":1,"name":"sync"}'
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, concurrent, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, CID + ".json", 1, action)
+        STATE.os.rename = wrapped
+        try:
+            rc, out, err = invoke(["state.py", "delete-course", CID], self.home)
+        finally:
+            STATE.os.rename = real_rename
+        self.assertEqual(fired["n"], 1)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("kept course", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        index = json.loads((self.leaf / "index.json").read_text())
+        self.assertEqual(index["courses"][CID], index_digest)
+
+    def test_export_keeps_swap_during_take(self):
+        first = b'{"version":1,"name":"export-one"}'
+        second = b'{"version":1,"name":"export-two"}'
+        concurrent = b'{"version":1,"name":"export-sync"}'
+        rc, out, err = invoke(["state.py", "write-export", CID], self.home, first)
+        self.assertEqual(rc, 0, err)
+        stored = self.leaf / "export" / (CID + ".json")
+        self.assertEqual(stored.read_bytes(), first)
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, concurrent, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, CID + ".json", 1, action)
+        STATE.os.rename = wrapped
+        try:
+            rc, out, err = invoke(["state.py", "write-export", CID], self.home, second)
+        finally:
+            STATE.os.rename = real_rename
+        self.assertEqual(fired["n"], 1)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("kept existing export", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        index = json.loads((self.leaf / "index.json").read_text())
+        self.assertEqual(index["exports"][CID], hashlib.sha256(first).hexdigest())
 
     def test_list_inbox_skips_and_caps(self):
         rc, out, err = invoke(["state.py", "list-inbox"], self.home)
@@ -1011,6 +1561,263 @@ class LauncherTests(unittest.TestCase):
         finally:
             sys.stderr = old_err
             os.close(dfd)
+
+    def test_restore_record_keeps_swap_during_take(self):
+        self.leaf.mkdir(mode=0o700)
+        rows = [{"path": "omaputt.png", "sha256": "ab" * 32}]
+        new_raw = STATE._record_bytes(rows)
+        old_raw = b'{"icons":[],"version":1}'
+        path = self.leaf / "launcher.json"
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, new_raw)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        concurrent = b'{"icons":[{"path":"other","sha256":"' + (b"cd" * 32) + b'"}],"version":1}'
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, concurrent, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "launcher.json", 1, action)
+        dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY)
+        err_buf = io.StringIO()
+        old_err = sys.stderr
+        sys.stderr = err_buf
+        STATE.os.rename = wrapped
+        try:
+            STATE.restore_record(dfd, old_raw, rows)
+        finally:
+            STATE.os.rename = real_rename
+            sys.stderr = old_err
+            os.close(dfd)
+        self.assertEqual(fired["n"], 1)
+        err = err_buf.getvalue()
+        self.assertIn("conflict:", err)
+        st = os.stat(path)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(path.read_bytes(), concurrent)
+        parked = sorted(name for name in os.listdir(self.leaf) if name.startswith(".conflict-launcher-"))
+        self.assertEqual(len(parked), 1)
+        self.assertEqual((self.leaf / parked[0]).read_bytes(), old_raw)
+        self.assertIn(parked[0], err)
+
+    def test_place_one_keeps_swap_during_take(self):
+        icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
+        icon_dir.mkdir(parents=True)
+        icon = icon_dir / "omaputt.png"
+        old = b"OLD-ICON-BYTES"
+        icon.write_bytes(old)
+        old_sha = hashlib.sha256(old).hexdigest()
+        stranger = b"STRANGER-ICON"
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, stranger, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "omaputt.png", 1, action)
+        fd = os.open(icon_dir, os.O_RDONLY | os.O_DIRECTORY)
+        STATE.os.rename = wrapped
+        try:
+            status, hold = STATE.place_one(fd, "omaputt.png", b"NEW-ICON-BYTES", old_sha)
+        finally:
+            STATE.os.rename = real_rename
+            os.close(fd)
+        self.assertEqual(fired["n"], 1)
+        self.assertEqual(status, "taken")
+        self.assertIsNone(hold)
+        st = os.stat(icon)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(icon.read_bytes(), stranger)
+        self.assertFalse((icon_dir / ".hold-omaputt.png").exists())
+
+    def test_restore_hold_keeps_swap_during_take(self):
+        icon_dir = self.home / ".local/share/icons/hicolor/256x256/apps"
+        icon_dir.mkdir(parents=True)
+        icon = icon_dir / "omaputt.png"
+        old = b"OLD-ICON-BYTES"
+        icon.write_bytes(old)
+        old_sha = hashlib.sha256(old).hexdigest()
+        new = b"NEW-ICON-BYTES"
+        fd = os.open(icon_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            status, hold = STATE.place_one(fd, "omaputt.png", new, old_sha)
+            self.assertEqual(status, "replaced", hold)
+            stranger = b"STRANGER-ICON"
+            seen = {}
+            real_rename = STATE.os.rename
+
+            def action(dirfd, src):
+                _plant_over(dirfd, src, stranger, real_rename)
+                st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+                seen["dev"] = st.st_dev
+                seen["ino"] = st.st_ino
+
+            wrapped, fired = _on_take(real_rename, "omaputt.png", 1, action)
+            STATE.os.rename = wrapped
+            try:
+                restored = STATE.restore_hold_file(fd, "omaputt.png", hold[0], hold[1], hold[2])
+            finally:
+                STATE.os.rename = real_rename
+        finally:
+            os.close(fd)
+        self.assertEqual(fired["n"], 1)
+        self.assertFalse(restored)
+        st = os.stat(icon)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(icon.read_bytes(), stranger)
+        self.assertEqual((icon_dir / hold[0]).read_bytes(), old)
+
+    def _icon_row(self, body):
+        filename = "omaputt.png"
+        folder = self.home / ".local/share/icons/hicolor/256x256/apps"
+        folder.mkdir(parents=True, exist_ok=True)
+        icon = folder / filename
+        icon.write_bytes(body)
+        digest = hashlib.sha256(body).hexdigest()
+        path = STATE.icon_path(str(self.home), "256x256", filename)
+        return icon, {"path": path, "sha256": digest}
+
+    def test_rollback_created_keeps_swap_during_take(self):
+        body = b"ICON-BYTES-OK"
+        icon, row = self._icon_row(body)
+        parts = [".local", "share", "icons", "hicolor", "256x256", "apps"]
+        created = [(parts, "omaputt.png", row["sha256"])]
+        STATE.rollback_created(str(self.home), created)
+        self.assertFalse(icon.exists())
+        icon.write_bytes(body)
+        stranger = b"ICON-BYTES-NEW"
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, stranger, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "omaputt.png", 1, action)
+        STATE.os.rename = wrapped
+        try:
+            STATE.rollback_created(str(self.home), created)
+        finally:
+            STATE.os.rename = real_rename
+        self.assertEqual(fired["n"], 1)
+        st = os.stat(icon)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(icon.read_bytes(), stranger)
+
+    def test_remove_icon_keeps_swap_during_take(self):
+        body = b"ICON-BYTES-OK"
+        icon, row = self._icon_row(body)
+        self.assertTrue(STATE.remove_icon(str(self.home), row))
+        self.assertFalse(icon.exists())
+        icon.write_bytes(body)
+        stranger = b"ICON-BYTES-NEW"
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, stranger, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "omaputt.png", 1, action)
+        STATE.os.rename = wrapped
+        try:
+            removed = STATE.remove_icon(str(self.home), row)
+        finally:
+            STATE.os.rename = real_rename
+        self.assertEqual(fired["n"], 1)
+        self.assertFalse(removed)
+        st = os.stat(icon)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(icon.read_bytes(), stranger)
+
+    def test_drop_icon_record_keeps_swap_during_take(self):
+        self.leaf.mkdir(mode=0o700)
+        raw = b'{"icons":[],"version":1}'
+        path = self.leaf / "launcher.json"
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, raw)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        concurrent = b'{"icons":[{"path":"kept","sha256":"' + (b"ef" * 32) + b'"}],"version":1}'
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, concurrent, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "launcher.json", 1, action)
+        dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY)
+        STATE.os.rename = wrapped
+        try:
+            dropped = STATE.drop_icon_record(dfd)
+        finally:
+            STATE.os.rename = real_rename
+            os.close(dfd)
+        self.assertEqual(fired["n"], 1)
+        self.assertFalse(dropped)
+        st = os.stat(path)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(path.read_bytes(), concurrent)
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            os.write(fd, raw)
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertTrue(STATE.drop_icon_record(dfd))
+        finally:
+            os.close(dfd)
+        self.assertFalse(path.exists())
+
+    def test_launcher_off_keeps_swap_during_take(self):
+        rc, out, err = self.on()
+        self.assertEqual(rc, 0, err)
+        stranger = b"[Desktop Entry]\nName=Kept\nType=Application\n"
+        seen = {}
+        real_rename = STATE.os.rename
+
+        def action(dirfd, src):
+            _plant_over(dirfd, src, stranger, real_rename)
+            st = os.stat(src, dir_fd=dirfd, follow_symlinks=False)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+
+        wrapped, fired = _on_take(real_rename, "omaputt.desktop", 1, action)
+        STATE.os.rename = wrapped
+        try:
+            rc, out, err = self.off()
+        finally:
+            STATE.os.rename = real_rename
+        self.assertEqual(fired["n"], 1)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("Left the existing launcher file", err)
+        st = os.stat(self.desktop)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(self.desktop.read_bytes(), stranger)
 
     def test_desktop_file_validate(self):
         tool = "/usr/bin/desktop-file-validate"

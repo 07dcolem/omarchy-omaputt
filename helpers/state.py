@@ -9,6 +9,11 @@ launcher-on publishes one desktop file and, when the icon name is free, the
 plugin logo. launcher-off and launcher-remove delete only that desktop file
 when it carries our marker, and only icon files whose path and digest match
 the record.
+
+Replacing or deleting a name that already exists moves that directory entry
+aside first. The moved file is identified from its own descriptor. It is
+removed or replaced only when it is the file this call expected. Anything
+else is linked back without overwriting, or kept under a hidden name.
 """
 import errno
 import fcntl
@@ -139,7 +144,8 @@ def open_lock(dirfd):
         except OSError as exc:
             raise PermissionError("lock refused") from exc
         try:
-            fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
+            # O_NONBLOCK so a FIFO swapped in for the lock cannot stall flock.
+            fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dirfd)
         except OSError as exc:
             raise PermissionError("lock refused") from exc
     else:
@@ -306,24 +312,13 @@ def publish_mode_new(dirfd, name, data, mode):
     os.fsync(dirfd)
 
 
-def publish_mode_replace(dirfd, name, data, mode):
-    """Replace a name we already decided is ours. rename does not follow a symlink."""
-    tmp, fd = _write_temp_mode(dirfd, data, mode)
-    try:
-        os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
-        os.fsync(dirfd)
-    except BaseException:
-        try:
-            os.unlink(tmp, dir_fd=dirfd)
-        except OSError:
-            pass
-        os.close(fd)
-        raise
-    os.close(fd)
-
-
 def publish_replace(dirfd, name, data):
-    """Replace a name we already own. rename does not follow a symlink."""
+    # The one allowed rename over a live name. settings.json, scores.json, and
+    # index.json are plugin-owned whole-file state, replaced by an explicit
+    # user save. There is nothing to verify first. Renaming an O_EXCL temp
+    # onto the name is atomic, so readers and a crash always see the old file
+    # or the new one, never a missing file. rename does not follow a symlink
+    # at `name`. A directory at `name` fails and is left in place.
     tmp, fd = _write_temp(dirfd, data)
     try:
         os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
@@ -340,6 +335,211 @@ def publish_replace(dirfd, name, data):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+_OPEN_EXISTING = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+
+def _single_component(name):
+    if not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    return True
+
+
+def _fsync_dir(dirfd):
+    try:
+        os.fsync(dirfd)
+    except OSError:
+        pass
+
+
+def take_away(dirfd, name):
+    """Move `name` to a private `.take-<16 hex>` in the same directory.
+
+    Returns ("gone", None) when the name is already absent, or ("taken",
+    take_name). The rename destination is a fresh random name, so the call
+    does not replace some other file. Whatever directory entry was at `name`
+    is now only at the returned name. Nothing is deleted.
+    """
+    if not _single_component(name):
+        raise PermissionError("refusing name")
+    for _attempt in range(8):
+        take = ".take-" + os.urandom(8).hex()
+        try:
+            os.stat(take, dir_fd=dirfd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            continue
+        try:
+            os.rename(name, take, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+        except FileNotFoundError:
+            return "gone", None
+        except FileExistsError:
+            continue
+        return "taken", take
+    raise OSError("could not move the name aside")
+
+
+def identify_taken(dirfd, name, limit):
+    """Read `name` from one non-following, non-blocking open.
+
+    Returns (data, dev, ino, nlink, digest) for a regular file owned by this
+    user within `limit`. A symlink, FIFO, directory, device, or oversize file
+    returns None. The open cannot block when the name has become a FIFO.
+    """
+    if not _single_component(name):
+        return None
+    try:
+        fd = os.open(name, _OPEN_EXISTING, dir_fd=dirfd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_size > limit:
+            return None
+        before = st.st_size
+        os.set_blocking(fd, True)
+        data = b""
+        while len(data) <= limit:
+            if _STOP:
+                return None
+            chunk = os.read(fd, min(65536, limit + 1 - len(data)))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > limit:
+            return None
+        st2 = os.fstat(fd)
+        if (not stat.S_ISREG(st2.st_mode) or st2.st_size != before
+                or st2.st_ino != st.st_ino or st2.st_dev != st.st_dev):
+            return None
+        return data, st2.st_dev, st2.st_ino, st2.st_nlink, sha256(data)
+    finally:
+        os.close(fd)
+
+
+def _expect_match(info, expect):
+    if info is None or not expect or len(expect) != 3:
+        return False
+    _data, dev, ino, _nlink, digest = info
+    return dev == expect[0] and ino == expect[1] and digest == expect[2]
+
+
+def _rename_aside(dirfd, src, prefix):
+    """Rename a private name to another new hidden name. Never touches a live course name."""
+    if not prefix.startswith("."):
+        prefix = "." + prefix
+    for _attempt in range(8):
+        dest = prefix + os.urandom(8).hex()
+        if len(dest) > 80:
+            dest = ".conflict-" + os.urandom(8).hex()
+        try:
+            os.stat(dest, dir_fd=dirfd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            continue
+        try:
+            os.rename(src, dest, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            continue
+        return dest
+    return None
+
+
+def put_back(dirfd, take, name, conflict_prefix=".conflict-"):
+    """Link `take` back onto `name` without clobbering, then drop `take`.
+
+    Returns ("live", None) when `name` has that entry again. When `name` is
+    already taken, or the entry cannot be linked, returns ("conflict", parked)
+    and leaves the displaced bytes under a hidden name. `name` is not overwritten.
+    """
+    try:
+        os.link(take, name, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+    except OSError:
+        parked = _rename_aside(dirfd, take, conflict_prefix)
+        return "conflict", parked
+    try:
+        os.unlink(take, dir_fd=dirfd)
+    except OSError:
+        pass
+    _fsync_dir(dirfd)
+    return "live", None
+
+
+def delete_matching(dirfd, name, expect, limit, conflict_prefix=".conflict-"):
+    """Unlink `name` only when the file moved aside is `expect` (dev, ino, sha256).
+
+    Returns ("deleted", None), ("gone", None), or ("rejected", parked).
+    A different file is put back, or kept hidden when the live name was taken again.
+    """
+    if not expect or len(expect) != 3:
+        return "rejected", None
+    status, take = take_away(dirfd, name)
+    if status != "taken":
+        return "gone", None
+    info = identify_taken(dirfd, take, limit)
+    if not _expect_match(info, expect):
+        _where, parked = put_back(dirfd, take, name, conflict_prefix)
+        return "rejected", parked
+    try:
+        os.unlink(take, dir_fd=dirfd)
+    except OSError:
+        put_back(dirfd, take, name, conflict_prefix)
+        return "rejected", None
+    _fsync_dir(dirfd)
+    return "deleted", None
+
+
+def replace_matching(dirfd, name, data, mode, expect, limit, conflict_prefix=".conflict-"):
+    """Install `data` at `name` only when the file moved aside is `expect`.
+
+    Returns ("replaced", None), ("gone", None), or ("rejected", parked).
+    On rejection the displaced file is back at `name`, or both it and a newer
+    file are kept. The new bytes are not written over a file that failed the check.
+    """
+    status, take = take_away(dirfd, name)
+    if status != "taken":
+        return "gone", None
+    info = identify_taken(dirfd, take, limit)
+    if not _expect_match(info, expect):
+        _where, parked = put_back(dirfd, take, name, conflict_prefix)
+        return "rejected", parked
+    fd = None
+    tmp = None
+    linked = False
+    try:
+        try:
+            tmp, fd = _write_temp_mode(dirfd, data, mode)
+            os.link(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+            linked = True
+        except OSError:
+            _where, parked = put_back(dirfd, take, name, conflict_prefix)
+            return "rejected", parked
+        try:
+            os.unlink(take, dir_fd=dirfd)
+        except OSError:
+            pass
+        _fsync_dir(dirfd)
+        return "replaced", None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp is not None and not linked:
+            try:
+                os.unlink(tmp, dir_fd=dirfd)
+            except OSError:
+                pass
+        elif tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=dirfd)
+            except OSError:
+                pass
 
 
 def _read_stdin(limit):
@@ -518,91 +718,49 @@ def _hold_proof(dirfd, hold, old_digest):
 
 
 def _unlink_if_published(dirfd, name, ident, limit):
-    """Unlink `name` only while it is still `ident`. True if gone or removed."""
+    """Unlink `name` only while the moved-aside file is still `ident`. True if gone or removed."""
     if not ident:
         return False
-    try:
-        got = read_identity(dirfd, name, limit, strict_mode=True, allow_nlink=False)
-    except PermissionError:
-        return False
-    if got is None:
-        return True
-    body, dev, ino, _nlink = got
-    if dev != ident[0] or ino != ident[1] or sha256(body) != ident[2]:
-        return False
-    try:
-        st_path = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    if stat.S_ISLNK(st_path.st_mode) or not stat.S_ISREG(st_path.st_mode):
-        return False
-    if st_path.st_dev != dev or st_path.st_ino != ino:
-        return False
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:
-        st = os.fstat(fd)
-        if st.st_dev != dev or st.st_ino != ino or not stat.S_ISREG(st.st_mode):
-            return False
-        os.unlink(name, dir_fd=dirfd)
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
-    try:
-        os.fsync(dirfd)
-    except OSError:
-        pass
-    return True
+    kind, _parked = delete_matching(dirfd, name, ident, limit, ".conflict-")
+    return kind in ("deleted", "gone")
 
 
 def _drop_hold_name(dirfd, hold, dev, ino, old_digest):
     """Unlink the extra hold name when another link still has those bytes."""
-    got = _live_snapshot(dirfd, hold, MAX_COURSE)
-    if got == "gone" or got == "refused":
+    status, take = take_away(dirfd, hold)
+    if status != "taken":
         return
-    body, hdev, hino, nlink = got
-    if hdev != dev or hino != ino or sha256(body) != old_digest or nlink < 2:
+    info = identify_taken(dirfd, take, MAX_COURSE)
+    expect = (dev, ino, old_digest)
+    if info is None or not _expect_match(info, expect) or info[3] < 2:
+        put_back(dirfd, take, hold, ".conflict-")
         return
     try:
-        os.unlink(hold, dir_fd=dirfd)
-        os.fsync(dirfd)
+        os.unlink(take, dir_fd=dirfd)
     except OSError:
-        pass
+        put_back(dirfd, take, hold, ".conflict-")
+        return
+    _fsync_dir(dirfd)
 
 
 def _park_hold(cdfd, hold, cid, old_digest):
-    """Keep the previous bytes under a hidden name. Return that name, or None."""
+    """Move the hold to a hidden `.conflict-<id>-` name. Return that name, or None.
+
+    The hold is moved aside and checked. A different file is put back on the
+    hold name and is not deleted. The previous bytes stay under the conflict name.
+    """
     proved = _hold_proof(cdfd, hold, old_digest)
     if proved is None:
         return None
     dev, ino = proved
-    for _attempt in range(3):
-        dest = ".conflict-" + cid + "-" + os.urandom(6).hex()
-        try:
-            os.link(hold, dest, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
-        except OSError:
-            continue
-        got = _live_snapshot(cdfd, dest, MAX_COURSE)
-        if got == "gone" or got == "refused" or got[1] != dev or got[2] != ino or sha256(got[0]) != old_digest:
-            try:
-                os.unlink(dest, dir_fd=cdfd)
-            except OSError:
-                pass
-            continue
-        try:
-            os.unlink(hold, dir_fd=cdfd)
-            os.fsync(cdfd)
-        except OSError:
-            pass
-        return dest
-    return None
+    status, take = take_away(cdfd, hold)
+    if status != "taken":
+        return None
+    info = identify_taken(cdfd, take, MAX_COURSE)
+    if not _expect_match(info, (dev, ino, old_digest)):
+        put_back(cdfd, take, hold, ".conflict-" + cid + "-")
+        return None
+    return _rename_aside(cdfd, take, ".conflict-" + cid + "-")
 
 
 def _say_course_conflict(kept):
@@ -636,9 +794,11 @@ def op_write_course(root, cid):
             return 3
         cdfd = subdir(dfd, "courses")
         try:
-            current = read_file(cdfd, name, MAX_COURSE, strict_mode=True)
+            got = read_identity(cdfd, name, MAX_COURSE, strict_mode=True)
         except PermissionError:
             return 3
+        current = None if got is None else got[0]
+        expect = None if got is None else (got[1], got[2], sha256(got[0]))
         recorded = index["courses"].get(cid)
         if current is None:
             if len(index["courses"]) >= MAX_COURSES:
@@ -668,10 +828,31 @@ def op_write_course(root, cid):
             return 3
         except FileNotFoundError:
             pass
-        os.link(name, hold, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
+        # Move the live course aside and keep it only when it is still the
+        # file we just identified. A newer file is put back and not replaced.
+        prefix = ".conflict-" + cid + "-"
+        status, take = take_away(cdfd, name)
+        if status != "taken":
+            sys.stderr.write("kept existing course\n")
+            return 3
+        info = identify_taken(cdfd, take, MAX_COURSE)
+        if not _expect_match(info, expect):
+            put_back(cdfd, take, name, prefix)
+            sys.stderr.write("kept existing course\n")
+            return 3
+        try:
+            os.link(take, hold, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
+        except OSError:
+            put_back(cdfd, take, name, prefix)
+            sys.stderr.write("hold in the way\n")
+            return 3
+        try:
+            os.unlink(take, dir_fd=cdfd)
+        except OSError:
+            pass
         published = None
         try:
-            publish_replace(cdfd, name, data)
+            publish_new(cdfd, name, data)
             kind, published = _classify_live(cdfd, name, data, MAX_COURSE)
             if kind != "match":
                 published = None
@@ -681,10 +862,7 @@ def op_write_course(root, cid):
         except Exception:
             _restore_hold(cdfd, name, hold, recorded, published, cid)
             return 3
-        try:
-            os.unlink(hold, dir_fd=cdfd)
-        except OSError:
-            pass
+        delete_matching(cdfd, hold, expect, MAX_COURSE, prefix)
         return 0
     finally:
         if cdfd is not None:
@@ -693,68 +871,70 @@ def op_write_course(root, cid):
         os.close(dfd)
 
 
+def _link_hold_or_conflict(cdfd, name, hold, old_digest, hold_dev, hold_ino, cid):
+    """No-clobber link of the hold onto `name`. Park the hold if the name is taken."""
+    try:
+        os.link(hold, name, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
+    except OSError:
+        kept = _park_hold(cdfd, hold, cid, old_digest)
+        if kept:
+            _say_course_conflict(kept)
+        return False
+    _drop_hold_name(cdfd, hold, hold_dev, hold_ino, old_digest)
+    return True
+
+
 def _restore_hold(cdfd, name, hold, old_digest, published, cid):
-    """Put the held inode back only if `name` is gone, or it is still the
-    file this attempt published. A different live file is left in place.
+    """Put the held course back only when `name` is gone or is still the file
+    this attempt published. The live name is moved aside first. A different
+    file is linked back without overwriting, and the previous bytes stay as
+    a hidden `.conflict-` file.
     """
     proved = _hold_proof(cdfd, hold, old_digest)
     if proved is None:
         return
     hold_dev, hold_ino = proved
-    live = _live_snapshot(cdfd, name, MAX_COURSE)
-    if live != "gone" and live != "refused":
-        body, dev, ino, _nlink = live
-        # Already the previous course only when this name is the held inode.
-        if dev == hold_dev and ino == hold_ino and sha256(body) == old_digest:
+    prefix = ".conflict-" + cid + "-"
+    status, take = take_away(cdfd, name)
+    if status != "taken":
+        _link_hold_or_conflict(cdfd, name, hold, old_digest, hold_dev, hold_ino, cid)
+        return
+    info = identify_taken(cdfd, take, MAX_COURSE)
+    if _expect_match(info, (hold_dev, hold_ino, old_digest)):
+        where, parked = put_back(cdfd, take, name, prefix)
+        if where == "live":
             _drop_hold_name(cdfd, hold, hold_dev, hold_ino, old_digest)
             return
-    if live == "gone":
+        kept = _park_hold(cdfd, hold, cid, old_digest)
+        _say_course_conflict(kept or parked or hold)
+        return
+    published_match = published and _expect_match(info, published)
+    if published_match:
         try:
             os.link(hold, name, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
-        except OSError:
+        except FileExistsError:
+            parked_take = _rename_aside(cdfd, take, prefix)
             kept = _park_hold(cdfd, hold, cid, old_digest)
-            if kept:
-                _say_course_conflict(kept)
+            _say_course_conflict(kept or parked_take or hold)
             return
+        except OSError:
+            where, parked_take = put_back(cdfd, take, name, prefix)
+            kept = _park_hold(cdfd, hold, cid, old_digest)
+            _say_course_conflict(kept or parked_take or hold)
+            return
+        try:
+            os.unlink(take, dir_fd=cdfd)
+        except OSError:
+            pass
+        _fsync_dir(cdfd)
         _drop_hold_name(cdfd, hold, hold_dev, hold_ino, old_digest)
         return
-    if live != "refused" and published and _matches_published(live, published):
-        # Recheck immediately before replacing. The live file may have moved.
-        again = _live_snapshot(cdfd, name, MAX_COURSE)
-        if again == "gone":
-            try:
-                os.link(hold, name, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
-            except OSError:
-                pass
-            else:
-                _drop_hold_name(cdfd, hold, hold_dev, hold_ino, old_digest)
-                return
-        elif again != "refused" and _matches_published(again, published):
-            tmp = ".restore." + os.urandom(6).hex()
-            try:
-                os.link(hold, tmp, src_dir_fd=cdfd, dst_dir_fd=cdfd, follow_symlinks=False)
-                st_path = os.stat(name, dir_fd=cdfd, follow_symlinks=False)
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=cdfd)
-                try:
-                    st = os.fstat(fd)
-                finally:
-                    os.close(fd)
-                if (stat.S_ISLNK(st_path.st_mode) or not stat.S_ISREG(st.st_mode)
-                        or st.st_dev != published[0] or st.st_ino != published[1]
-                        or st_path.st_dev != st.st_dev or st_path.st_ino != st.st_ino):
-                    raise OSError("moved")
-                os.rename(tmp, name, src_dir_fd=cdfd, dst_dir_fd=cdfd)
-                os.fsync(cdfd)
-            except OSError:
-                try:
-                    os.unlink(tmp, dir_fd=cdfd)
-                except OSError:
-                    pass
-            else:
-                _drop_hold_name(cdfd, hold, hold_dev, hold_ino, old_digest)
-                return
+    where, parked_take = put_back(cdfd, take, name, prefix)
     kept = _park_hold(cdfd, hold, cid, old_digest)
-    _say_course_conflict(kept or hold)
+    if where == "conflict":
+        _say_course_conflict(kept or parked_take or hold)
+    else:
+        _say_course_conflict(kept or hold)
 
 
 def op_delete_course(root, cid):
@@ -773,16 +953,25 @@ def op_delete_course(root, cid):
             return 3
         cdfd = subdir(dfd, "courses")
         try:
-            current = read_file(cdfd, name, MAX_COURSE, strict_mode=True)
-            if current is None:
+            try:
+                got = read_identity(cdfd, name, MAX_COURSE, strict_mode=True)
+            except PermissionError:
+                sys.stderr.write("kept course that does not match\n")
+                return 3
+            if got is None:
                 index["courses"].pop(cid, None)
                 _write_index(dfd, index)
                 return 0
-            if sha256(current) != recorded:
+            body, dev, ino, _nlink = got
+            if sha256(body) != recorded:
                 sys.stderr.write("kept course that does not match\n")
                 return 3
-            os.unlink(name, dir_fd=cdfd)
-            os.fsync(cdfd)
+            kind, _parked = delete_matching(
+                cdfd, name, (dev, ino, recorded), MAX_COURSE, ".conflict-" + cid + "-"
+            )
+            if kind not in ("deleted", "gone"):
+                sys.stderr.write("kept course that does not match\n")
+                return 3
         finally:
             os.close(cdfd)
         index["courses"].pop(cid, None)
@@ -793,6 +982,16 @@ def op_delete_course(root, cid):
         os.close(dfd)
 
 
+def _listed_name(name):
+    """Hidden rollback names are not courses, inbox files, or exports.
+
+    `.take-*`, `.hold-*`, `.conflict-*`, `.restore.*`, and `.tmp.*` all start
+    with a dot. A crash may leave them. Listings never return them, and a
+    later save does not need the name to be free.
+    """
+    return bool(name) and name[0] != "."
+
+
 def _list_json(dirfd, pattern, limit, suffix_ok):
     names = []
     try:
@@ -801,7 +1000,7 @@ def _list_json(dirfd, pattern, limit, suffix_ok):
         return None
     entries.sort()
     for name in entries:
-        if name.startswith("."):
+        if not _listed_name(name):
             continue
         if not suffix_ok(name):
             continue
@@ -891,14 +1090,22 @@ def op_write_export(root, cid):
         xfd = subdir(dfd, "export")
         try:
             try:
-                current = read_file(xfd, name, MAX_COURSE, strict_mode=True)
+                got = read_identity(xfd, name, MAX_COURSE, strict_mode=True)
             except PermissionError:
                 return 3
             recorded = index["exports"].get(cid)
-            if current is None:
+            if got is None:
                 publish_new(xfd, name, data)
-            elif _digest_ok(recorded) and sha256(current) == recorded:
-                publish_replace(xfd, name, data)
+            elif _digest_ok(recorded) and sha256(got[0]) == recorded:
+                kind, _parked = replace_matching(
+                    xfd, name, data, 0o600,
+                    (got[1], got[2], recorded), MAX_COURSE, ".conflict-" + cid + "-",
+                )
+                if kind == "gone":
+                    publish_new(xfd, name, data)
+                elif kind != "replaced":
+                    sys.stderr.write("kept existing export\n")
+                    return 3
             else:
                 sys.stderr.write("kept existing export\n")
                 return 3
@@ -1463,48 +1670,57 @@ def _hold_name(filename):
 
 def _unlink_hold(dirfd, hold, old_sha):
     try:
-        data = read_file(dirfd, hold, MAX_ICON, strict_mode=False)
+        got = read_identity(dirfd, hold, MAX_ICON, strict_mode=False, allow_nlink=True)
     except PermissionError:
         return
-    if data is None or sha256(data) != old_sha:
+    if got is None or sha256(got[0]) != old_sha:
         return
-    try:
-        os.unlink(hold, dir_fd=dirfd)
-        os.fsync(dirfd)
-    except OSError:
-        pass
+    delete_matching(dirfd, hold, (got[1], got[2], old_sha), MAX_ICON, ".conflict-")
 
 
 def restore_hold_file(dirfd, filename, hold, old_sha, new_sha):
-    """Put the held inode back only when it is still the old bytes and the
-    destination is still the bytes this attempt wrote, or the name is gone.
+    """Put the held inode back only when the live name is gone or is still the
+    bytes this attempt wrote. The live name is moved aside first. A different
+    file is put back and the hold is left in place.
     """
     try:
-        held = read_file(dirfd, hold, MAX_ICON, strict_mode=False)
+        held = read_identity(dirfd, hold, MAX_ICON, strict_mode=False, allow_nlink=True)
     except PermissionError:
         return False
-    if held is None or sha256(held) != old_sha:
+    if held is None or sha256(held[0]) != old_sha:
         return False
-    try:
-        live = read_file(dirfd, filename, MAX_ICON, strict_mode=False)
-    except PermissionError:
-        return False
-    if live is not None and sha256(live) == old_sha:
+    prefix = ".conflict-"
+    status, take = take_away(dirfd, filename)
+    if status != "taken":
+        try:
+            os.link(hold, filename, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+        except OSError:
+            return False
         _unlink_hold(dirfd, hold, old_sha)
         return True
-    if live is not None and sha256(live) != new_sha:
+    info = identify_taken(dirfd, take, MAX_ICON)
+    if info is not None and info[1] == held[1] and info[2] == held[2] and info[4] == old_sha:
+        where, _parked = put_back(dirfd, take, filename, prefix)
+        if where != "live":
+            return False
+        _unlink_hold(dirfd, hold, old_sha)
+        return True
+    if info is None or info[4] != new_sha:
+        put_back(dirfd, take, filename, prefix)
         return False
-    tmp = ".restore." + os.urandom(6).hex()
     try:
-        os.link(hold, tmp, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
-        os.rename(tmp, filename, src_dir_fd=dirfd, dst_dir_fd=dirfd)
-        os.fsync(dirfd)
-    except OSError:
-        try:
-            os.unlink(tmp, dir_fd=dirfd)
-        except OSError:
-            pass
+        os.link(hold, filename, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+    except FileExistsError:
+        _rename_aside(dirfd, take, prefix)
         return False
+    except OSError:
+        put_back(dirfd, take, filename, prefix)
+        return False
+    try:
+        os.unlink(take, dir_fd=dirfd)
+    except OSError:
+        pass
+    _fsync_dir(dirfd)
     _unlink_hold(dirfd, hold, old_sha)
     return True
 
@@ -1545,11 +1761,12 @@ def place_one(dirfd, filename, data, recorded_sha):
     if st.st_uid != os.geteuid() or st.st_size > MAX_ICON:
         return "taken", None
     try:
-        current = read_file(dirfd, filename, MAX_ICON, strict_mode=False)
+        got = read_identity(dirfd, filename, MAX_ICON, strict_mode=False, allow_nlink=True)
     except PermissionError:
         return "taken", None
-    if current is None:
+    if got is None:
         return "taken", None
+    current, dev, ino, _nlink = got
     current_sha = sha256(current)
     if current_sha == digest:
         return "kept", None
@@ -1563,12 +1780,25 @@ def place_one(dirfd, filename, data, recorded_sha):
         return "taken", None
     except FileNotFoundError:
         pass
-    try:
-        os.link(filename, hold, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
-    except OSError:
+    expect = (dev, ino, current_sha)
+    status, take = take_away(dirfd, filename)
+    if status != "taken":
+        return "taken", None
+    info = identify_taken(dirfd, take, MAX_ICON)
+    if not _expect_match(info, expect):
+        put_back(dirfd, take, filename, ".conflict-")
         return "taken", None
     try:
-        publish_mode_replace(dirfd, filename, data, 0o644)
+        os.link(take, hold, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+    except OSError:
+        put_back(dirfd, take, filename, ".conflict-")
+        return "taken", None
+    try:
+        os.unlink(take, dir_fd=dirfd)
+    except OSError:
+        pass
+    try:
+        publish_mode_new(dirfd, filename, data, 0o644)
         checked = read_file(dirfd, filename, MAX_ICON, strict_mode=False)
         if checked != data:
             restore_hold_file(dirfd, filename, hold, current_sha, digest)
@@ -1587,12 +1817,11 @@ def rollback_created(root, created):
             continue
         try:
             try:
-                data = read_file(dfd, filename, MAX_ICON, strict_mode=False)
+                got = read_identity(dfd, filename, MAX_ICON, strict_mode=False, allow_nlink=True)
             except PermissionError:
                 continue
-            if data is not None and sha256(data) == digest:
-                os.unlink(filename, dir_fd=dfd)
-                os.fsync(dfd)
+            if got is not None and sha256(got[0]) == digest:
+                delete_matching(dfd, filename, (got[1], got[2], digest), MAX_ICON, ".conflict-")
         except OSError:
             pass
         finally:
@@ -1719,17 +1948,39 @@ def _say_record_conflict(kept):
         _say("conflict: the launcher record changed while saving; left it in place")
 
 
-def write_record(dirfd, rows):
-    publish_replace(dirfd, "launcher.json", _record_bytes(rows))
+def write_record(dirfd, rows, old_raw):
+    """Replace launcher.json only while it is still `old_raw` (or still absent)."""
+    data = _record_bytes(rows)
+    try:
+        got = read_identity(dirfd, "launcher.json", MAX_SMALL, strict_mode=True)
+    except PermissionError as exc:
+        raise OSError("launcher record refused") from exc
+    if old_raw is None:
+        if got is not None:
+            raise OSError("launcher record changed")
+        publish_new(dirfd, "launcher.json", data)
+        return
+    if got is None or got[0] != old_raw:
+        raise OSError("launcher record changed")
+    kind, _parked = replace_matching(
+        dirfd, "launcher.json", data, 0o600,
+        (got[1], got[2], sha256(got[0])), MAX_SMALL, ".conflict-launcher-",
+    )
+    if kind == "gone":
+        publish_new(dirfd, "launcher.json", data)
+        return
+    if kind != "replaced":
+        raise OSError("launcher record changed")
 
 
 def restore_record(dirfd, old_raw, rows):
-    """Undo launcher.json only while its bytes are still the record this attempt wrote."""
+    """Undo launcher.json only while the moved-aside file is still the record this attempt wrote."""
     new_raw = _record_bytes(rows)
+    prefix = ".conflict-launcher-"
     try:
         got = read_identity(dirfd, "launcher.json", MAX_SMALL, strict_mode=True)
     except PermissionError:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
+        _say_record_conflict(_park_bytes(dirfd, prefix, old_raw))
         return
     if got is None:
         if old_raw is not None:
@@ -1742,50 +1993,25 @@ def restore_record(dirfd, old_raw, rows):
     if old_raw is not None and body == old_raw:
         return
     if body != new_raw:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
+        _say_record_conflict(_park_bytes(dirfd, prefix, old_raw))
         return
-    try:
-        st_path = os.stat("launcher.json", dir_fd=dirfd, follow_symlinks=False)
-    except FileNotFoundError:
-        if old_raw is not None:
-            try:
-                publish_new(dirfd, "launcher.json", old_raw)
-            except OSError:
-                pass
+    expect = (dev, ino, sha256(body))
+    if old_raw is None:
+        kind, _parked = delete_matching(dirfd, "launcher.json", expect, MAX_SMALL, prefix)
+        if kind not in ("deleted", "gone"):
+            _say_record_conflict(_park_bytes(dirfd, prefix, old_raw))
         return
-    except OSError:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
+    kind, parked = replace_matching(
+        dirfd, "launcher.json", old_raw, 0o600, expect, MAX_SMALL, prefix
+    )
+    if kind == "gone":
+        try:
+            publish_new(dirfd, "launcher.json", old_raw)
+        except OSError:
+            _say_record_conflict(_park_bytes(dirfd, prefix, old_raw))
         return
-    if stat.S_ISLNK(st_path.st_mode) or not stat.S_ISREG(st_path.st_mode) or st_path.st_dev != dev or st_path.st_ino != ino:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
-        return
-    try:
-        fd = os.open("launcher.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
-    except FileNotFoundError:
-        if old_raw is not None:
-            try:
-                publish_new(dirfd, "launcher.json", old_raw)
-            except OSError:
-                pass
-        return
-    except OSError:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
-        return
-    try:
-        st = os.fstat(fd)
-        if st.st_dev != dev or st.st_ino != ino or not stat.S_ISREG(st.st_mode):
-            _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
-            return
-        if old_raw is None:
-            os.unlink("launcher.json", dir_fd=dirfd)
-            os.fsync(dirfd)
-            return
-    except OSError:
-        _say_record_conflict(_park_bytes(dirfd, ".conflict-launcher-", old_raw))
-        return
-    finally:
-        os.close(fd)
-    publish_replace(dirfd, "launcher.json", old_raw)
+    if kind != "replaced":
+        _say_record_conflict(parked or _park_bytes(dirfd, prefix, old_raw))
 
 
 def write_desktop(dirfd, data):
@@ -1825,7 +2051,21 @@ def write_desktop(dirfd, data):
             return 3
         if current == data:
             return 0
-        publish_mode_replace(dirfd, DESKTOP_NAME, data, 0o644)
+        try:
+            got = read_identity(dirfd, DESKTOP_NAME, DESKTOP_LIMIT, strict_mode=False, allow_nlink=True)
+        except PermissionError:
+            _say("Left the existing launcher file in place.")
+            return 3
+        if got is None or got[0] != current or not has_marker(got[0]):
+            _say("Left the existing launcher file in place.")
+            return 3
+        kind_r, _parked = replace_matching(
+            dirfd, DESKTOP_NAME, data, 0o644,
+            (got[1], got[2], sha256(got[0])), DESKTOP_LIMIT, ".conflict-desktop-",
+        )
+        if kind_r != "replaced":
+            _say("Left the existing launcher file in place.")
+            return 3
         try:
             checked = read_file(dirfd, DESKTOP_NAME, DESKTOP_LIMIT, strict_mode=False)
         except PermissionError:
@@ -1869,14 +2109,15 @@ def remove_icon(root, row):
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
             return False
         try:
-            data = read_file(dfd, filename, MAX_ICON, strict_mode=False)
+            got = read_identity(dfd, filename, MAX_ICON, strict_mode=False, allow_nlink=True)
         except PermissionError:
             return False
-        if data is None or sha256(data) != row["sha256"]:
+        if got is None or sha256(got[0]) != row["sha256"]:
             return False
-        os.unlink(filename, dir_fd=dfd)
-        os.fsync(dfd)
-        return True
+        kind, _parked = delete_matching(
+            dfd, filename, (got[1], got[2], row["sha256"]), MAX_ICON, ".conflict-"
+        )
+        return kind in ("deleted", "gone")
     except OSError:
         return False
     finally:
@@ -1940,43 +2181,28 @@ def refresh_icon_cache(root, had_index=False):
 
 
 def drop_icon_record(dirfd):
-    """Remove launcher.json when it is still this plugin's icon record.
+    """Remove launcher.json when the file moved aside is still this plugin's icon record.
     A symlink, hard link, or unexpected file is left in place.
     """
     try:
-        st_path = os.stat("launcher.json", dir_fd=dirfd, follow_symlinks=False)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    if stat.S_ISLNK(st_path.st_mode) or not stat.S_ISREG(st_path.st_mode):
-        return False
-    if st_path.st_uid != os.geteuid() or st_path.st_nlink != 1:
-        return False
-    try:
-        raw = read_file(dirfd, "launcher.json", MAX_SMALL, strict_mode=True)
+        got = read_identity(dirfd, "launcher.json", MAX_SMALL, strict_mode=True)
     except PermissionError:
         return False
-    if raw is None:
+    if got is None:
         return True
+    raw, dev, ino, nlink = got
+    if nlink != 1:
+        return False
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return False
     if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("icons"), list):
         return False
-    try:
-        st_now = os.stat("launcher.json", dir_fd=dirfd, follow_symlinks=False)
-    except OSError:
-        return False
-    if st_now.st_ino != st_path.st_ino or stat.S_ISLNK(st_now.st_mode) or st_now.st_nlink != 1:
-        return False
-    try:
-        os.unlink("launcher.json", dir_fd=dirfd)
-        os.fsync(dirfd)
-    except OSError:
-        return False
-    return True
+    kind, _parked = delete_matching(
+        dirfd, "launcher.json", (dev, ino, sha256(raw)), MAX_SMALL, ".conflict-launcher-"
+    )
+    return kind in ("deleted", "gone")
 
 
 def _launcher_on(root):
@@ -2023,7 +2249,7 @@ def _launcher_on_locked(root):
             return rc
         if update_record:
             try:
-                write_record(state_fd, rows)
+                write_record(state_fd, rows, old_raw)
             except (OSError, PermissionError):
                 restore_holds(root, holds)
                 rollback_new_icons(root, rows, owned)
@@ -2064,8 +2290,25 @@ def _launcher_off_locked(root):
         if app_fd is not None:
             kind, _current = peek_desktop(app_fd)
             if kind == "ours":
-                os.unlink(DESKTOP_NAME, dir_fd=app_fd)
-                os.fsync(app_fd)
+                try:
+                    got = read_identity(
+                        app_fd, DESKTOP_NAME, DESKTOP_LIMIT, strict_mode=False, allow_nlink=True
+                    )
+                except PermissionError:
+                    _say("Left the existing launcher file in place.")
+                    rc = 3
+                    got = None
+                if got is not None and has_marker(got[0]):
+                    kind_del, _parked = delete_matching(
+                        app_fd, DESKTOP_NAME, (got[1], got[2], sha256(got[0])),
+                        DESKTOP_LIMIT, ".conflict-desktop-",
+                    )
+                    if kind_del not in ("deleted", "gone"):
+                        _say("Left the existing launcher file in place.")
+                        rc = 3
+                elif got is not None:
+                    _say("Left the existing launcher file in place.")
+                    rc = 3
             elif kind == "missing":
                 pass
             elif kind == "blocked":

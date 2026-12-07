@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-12-07
+
+- Rollback after a failed save no longer replaces or deletes a file by name after only checking it: the live file is moved aside, checked, and put back without overwriting, so edits made at the same moment are kept as a hidden `.conflict-` file.
+- Deleting a course, an icon, or the launcher record uses the same move-aside check. A file that changed is left in place.
+
 ## 0.1.1 - 2026-12-06
 
 - A failed course save rolls back only the file it published. If the course file changed meanwhile, it is left alone and the previous version is kept as a hidden `.conflict-` file with a message.
