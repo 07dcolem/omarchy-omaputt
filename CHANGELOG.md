@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-06
+
+- A failed course save rolls back only the file it published. If the course file changed meanwhile, it is left alone and the previous version is kept as a hidden `.conflict-` file with a message.
+- A failed launcher-record write leaves a changed `launcher.json` in place and keeps the previous bytes under a hidden name.
+
 ## 0.1.0 - 2026-12-06
 
 - First release. Theme-colored mini-golf on the bar panel, a resizable window, and full screen. One shared round follows the surface you switch to.

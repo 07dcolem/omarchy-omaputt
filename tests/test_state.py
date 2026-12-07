@@ -170,6 +170,29 @@ class StateTests(unittest.TestCase):
     def _write_course(self, body):
         return invoke(["state.py", "write-course", CID], self.home, body)
 
+    def _course_path(self):
+        return self.leaf / "courses" / (CID + ".json")
+
+    def _conflict_names(self):
+        folder = self.leaf / "courses"
+        if not folder.is_dir():
+            return []
+        return sorted(name for name in os.listdir(folder) if name.startswith(".conflict-"))
+
+    def _listed_courses(self):
+        rc, out, err = invoke(["state.py", "list-courses"], self.home)
+        self.assertEqual(rc, 0, err)
+        return json.loads(out.decode("utf-8"))
+
+    def _put_bytes(self, path, data):
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            os.write(fd, data)
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def test_write_course_keeps_file_on_digest_mismatch(self):
         body = b'{"version":1,"name":"one"}'
         rc, out, err = self._write_course(body)
@@ -215,6 +238,222 @@ class StateTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("kept course without a checksum", err)
         self.assertEqual(stored.read_bytes(), body)
+
+    def test_failed_index_restores_old_course(self):
+        original = b'{"version":1,"name":"one"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        stored = self._course_path()
+        index_digest = hashlib.sha256(original).hexdigest()
+
+        def fail_index(dirfd, index):
+            raise OSError("injected index failure")
+
+        old = STATE._write_index
+        STATE._write_index = fail_index
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"two"}')
+        finally:
+            STATE._write_index = old
+        self.assertEqual(rc, 3, err)
+        self.assertNotIn("conflict", err)
+        self.assertEqual(stored.read_bytes(), original)
+        self.assertEqual(mode_of(stored), 0o600)
+        self.assertEqual(os.stat(stored).st_nlink, 1)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+        self.assertEqual(self._conflict_names(), [])
+        index = json.loads((self.leaf / "index.json").read_text())
+        self.assertEqual(index["courses"][CID], index_digest)
+        nxt = b'{"version":1,"name":"three"}'
+        rc, out, err = self._write_course(nxt)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(stored.read_bytes(), nxt)
+
+    def test_failed_index_keeps_concurrent_replacement(self):
+        original = b'{"version":1,"name":"one"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        stored = self._course_path()
+        concurrent = b'{"version":1,"name":"sync"}'
+        seen = {}
+
+        def fail_index(dirfd, index):
+            folder = self.leaf / "courses"
+            tmp = folder / (".tmp-test-" + os.urandom(4).hex())
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, concurrent)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(tmp, stored)
+            st = os.stat(stored)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+            raise OSError("injected index failure")
+
+        old = STATE._write_index
+        STATE._write_index = fail_index
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"two"}')
+        finally:
+            STATE._write_index = old
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn(conflicts[0], err)
+        self.assertTrue(conflicts[0].startswith(".conflict-" + CID + "-"))
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+        listed = [row["name"] for row in self._listed_courses()]
+        self.assertNotIn(conflicts[0], listed)
+        self.assertTrue(all(not name.startswith(".") for name in listed))
+        index = json.loads((self.leaf / "index.json").read_text())
+        self.assertNotIn(".conflict", json.dumps(index))
+        self.assertEqual(index["courses"][CID], hashlib.sha256(original).hexdigest())
+        rc, out, err = self._write_course(b'{"version":1,"name":"three"}')
+        self.assertEqual(rc, 3, err)
+        self.assertIn("kept existing course", err)
+        self.assertNotIn("hold in the way", err)
+        self.assertEqual(stored.read_bytes(), concurrent)
+        # The checksum still names the recorded course. A normal save works
+        # once the live file matches it; the hidden conflict name does not block.
+        self._put_bytes(stored, original)
+        rc, out, err = self._write_course(b'{"version":1,"name":"three"}')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(stored.read_bytes(), b'{"version":1,"name":"three"}')
+        self.assertEqual(self._conflict_names(), conflicts)
+        listed = [row["name"] for row in self._listed_courses()]
+        self.assertNotIn(conflicts[0], listed)
+
+    def test_failed_index_keeps_inplace_replacement(self):
+        original = b'{"version":1,"name":"one"}'
+        rc, out, err = self._write_course(original)
+        self.assertEqual(rc, 0, err)
+        stored = self._course_path()
+        concurrent = b'{"version":1,"name":"editor"}'
+        seen = {}
+
+        def fail_index(dirfd, index):
+            fd = os.open(stored, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                seen["dev"] = os.fstat(fd).st_dev
+                seen["ino"] = os.fstat(fd).st_ino
+                os.write(fd, concurrent)
+                os.fchmod(fd, 0o600)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            raise OSError("injected index failure")
+
+        old = STATE._write_index
+        STATE._write_index = fail_index
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"two"}')
+        finally:
+            STATE._write_index = old
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        conflicts = self._conflict_names()
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual((self.leaf / "courses" / conflicts[0]).read_bytes(), original)
+        self.assertFalse((self.leaf / "courses" / (".hold-" + CID)).exists())
+        listed = [row["name"] for row in self._listed_courses()]
+        self.assertNotIn(conflicts[0], listed)
+
+    def test_new_course_failed_index_removes_only_our_file(self):
+        def fail_index(dirfd, index):
+            raise OSError("injected index failure")
+
+        old = STATE._write_index
+        STATE._write_index = fail_index
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"new"}')
+        finally:
+            STATE._write_index = old
+        self.assertEqual(rc, 3, err)
+        self.assertNotIn("conflict", err)
+        self.assertFalse(self._course_path().exists())
+        self.assertEqual(self._conflict_names(), [])
+
+    def test_new_course_failed_index_keeps_concurrent_file(self):
+        concurrent = b'{"version":1,"name":"sync"}'
+        seen = {}
+
+        def fail_index(dirfd, index):
+            folder = self.leaf / "courses"
+            stored = folder / (CID + ".json")
+            tmp = folder / (".tmp-test-" + os.urandom(4).hex())
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, concurrent)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(tmp, stored)
+            st = os.stat(stored)
+            seen["dev"] = st.st_dev
+            seen["ino"] = st.st_ino
+            raise OSError("injected index failure")
+
+        old = STATE._write_index
+        STATE._write_index = fail_index
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"new"}')
+        finally:
+            STATE._write_index = old
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        self.assertIn("left the course file in place", err)
+        self.assertTrue(stored.is_file())
+        st = os.stat(stored)
+        self.assertEqual((st.st_dev, st.st_ino), (seen["dev"], seen["ino"]))
+        self.assertEqual(stored.read_bytes(), concurrent)
+        index_path = self.leaf / "index.json"
+        if index_path.exists():
+            index = json.loads(index_path.read_text())
+            self.assertNotIn(CID, index.get("courses", {}))
+        self.assertEqual(self._conflict_names(), [])
+
+    def test_new_course_readback_mismatch_keeps_concurrent_file(self):
+        concurrent = b'{"version":1,"name":"sync"}'
+        real = STATE.publish_new
+
+        def wrapped(dirfd, name, data):
+            real(dirfd, name, data)
+            tmp = ".tmp-test-" + os.urandom(4).hex()
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dirfd)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, concurrent)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+
+        STATE.publish_new = wrapped
+        try:
+            rc, out, err = self._write_course(b'{"version":1,"name":"new"}')
+        finally:
+            STATE.publish_new = real
+        stored = self._course_path()
+        self.assertEqual(rc, 3, err)
+        self.assertIn("conflict:", err)
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_bytes(), concurrent)
+        index_path = self.leaf / "index.json"
+        if index_path.exists():
+            self.assertNotIn(CID, json.loads(index_path.read_text()).get("courses", {}))
 
     def test_list_inbox_skips_and_caps(self):
         rc, out, err = invoke(["state.py", "list-inbox"], self.home)
@@ -721,6 +960,57 @@ class LauncherTests(unittest.TestCase):
             os.close(fd)
         self.assertEqual(icon.read_bytes(), old)
         self.assertFalse((icon_dir / ".hold-omaputt.png").exists())
+
+    def test_restore_record_leaves_a_changed_file(self):
+        self.leaf.mkdir(mode=0o700)
+        rows = [{"path": "omaputt.png", "sha256": "ab" * 32}]
+        new_raw = STATE._record_bytes(rows)
+        old_raw = b'{"icons":[],"version":1}'
+        path = self.leaf / "launcher.json"
+
+        def write(data):
+            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+        write(new_raw)
+        dfd = os.open(self.leaf, os.O_RDONLY | os.O_DIRECTORY)
+        err_buf = io.StringIO()
+        old_err = sys.stderr
+        sys.stderr = err_buf
+        try:
+            STATE.restore_record(dfd, old_raw, rows)
+            self.assertEqual(path.read_bytes(), old_raw)
+            self.assertEqual(err_buf.getvalue(), "")
+            concurrent = b'{"icons":[{"path":"other","sha256":"' + (b"cd" * 32) + b'"}],"version":1}'
+            write(concurrent)
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            STATE.restore_record(dfd, old_raw, rows)
+            self.assertEqual(path.read_bytes(), concurrent)
+            err = err_buf.getvalue()
+            self.assertIn("conflict:", err)
+            parked = sorted(name for name in os.listdir(self.leaf) if name.startswith(".conflict-launcher-"))
+            self.assertEqual(len(parked), 1)
+            self.assertEqual((self.leaf / parked[0]).read_bytes(), old_raw)
+            self.assertIn(parked[0], err)
+            write(new_raw)
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            STATE.restore_record(dfd, None, rows)
+            self.assertFalse(path.exists())
+            write(concurrent)
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            STATE.restore_record(dfd, None, rows)
+            self.assertEqual(path.read_bytes(), concurrent)
+        finally:
+            sys.stderr = old_err
+            os.close(dfd)
 
     def test_desktop_file_validate(self):
         tool = "/usr/bin/desktop-file-validate"
